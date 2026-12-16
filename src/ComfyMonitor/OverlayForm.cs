@@ -8,7 +8,7 @@ namespace ComfyMonitor;
 /// <summary>
 /// 常に最前面・枠なしの小型表示。各行を自前で描画し、使用率のある行は背景にバーを敷く。
 /// プレビューが ON なら下に正方形の枠を足し、直近のプロンプトの画像を一定間隔で切り替える。
-/// 左ドラッグで移動、クリックで前面化した後 Ctrl+ホイールで拡大縮小、右クリックでトレイと同じメニュー。
+/// 左ドラッグで移動、クリックで前面化した後 Ctrl+ホイールで拡大縮小・Alt+ホイールで透過度の変更、右クリックでトレイと同じメニュー。
 ///
 /// 透過：行の部分だけを OverlayOpacity で半透明にし、プレビュー画像は不透明にするため、Form.Opacity は使わない。
 /// レイヤードウィンドウ（WS_EX_LAYERED）に、ピクセルごとのα値を持つビットマップを UpdateLayeredWindow で渡す。
@@ -37,7 +37,9 @@ internal sealed class OverlayForm : Form
     private Row[] _rows = [];
     private readonly int _tempBarMinC;
     private readonly int _tempBarMaxC;
-    private readonly byte _rowAlpha; // 行部分の不透明度（0〜255）。プレビューは常に 255
+    private double _opacity; // 行部分の不透明度（MinOpacity〜1.0）。Alt+ホイールで変わる。プレビューは常に不透明
+    private byte RowAlpha => (byte)Math.Round(_opacity * 255);
+    internal const double MinOpacity = 0.2;
 
     // バーのアニメーション。動いている間だけ約 60fps で再描画する
     private readonly BarAnimator _bars = new();
@@ -60,6 +62,7 @@ internal sealed class OverlayForm : Form
 
     public event EventHandler<Point>? LocationCommitted;
     public event EventHandler<double>? ScaleCommitted;
+    public event EventHandler<double>? OpacityCommitted;
 
     public OverlayForm(AppSettings settings, ContextMenuStrip menu)
     {
@@ -69,7 +72,7 @@ internal sealed class OverlayForm : Form
         StartPosition = FormStartPosition.Manual;
         ContextMenuStrip = menu;
 
-        _rowAlpha = (byte)Math.Round(Math.Clamp(settings.OverlayOpacity, 0.2, 1.0) * 255);
+        _opacity = ClampOpacity(settings.OverlayOpacity);
         _scale = ClampScale(settings.OverlayScale);
         _tempBarMinC = settings.TempBarMinC;
         _tempBarMaxC = settings.TempBarMaxC;
@@ -79,7 +82,7 @@ internal sealed class OverlayForm : Form
         _slideTimer.Tick += async (_, _) => await AdvanceSlideAsync();
         _bars.TimeConstantMs = BarAnimator.TimeConstantFor(settings.PollIntervalMs);
         _animTimer.Tick += (_, _) => AnimateBars();
-        UpdateView(null, null, null, null, settings.TempWarnC);
+        UpdateView(null, null, null, null, settings.TempWarnC, null);
         Location = InitialLocation(settings, Size);
         KeepOnScreen(); // 保存位置のままだとプレビュー分の高さで画面外にはみ出すことがある
     }
@@ -98,10 +101,25 @@ internal sealed class OverlayForm : Form
         }
     }
 
+    // Alt+ホイールで透過度を変えた後に Alt を離すと、システムメニューのキー操作モード（SC_KEYMENU）に入り、
+    // 次のキー入力を奪ってしまう。メニューは右クリックで出すので、Alt 単独の操作は捨てる
+    protected override void WndProc(ref Message m)
+    {
+        const int WM_SYSCOMMAND = 0x0112;
+        const int SC_KEYMENU = 0xF100;
+        if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam & 0xFFF0) == SC_KEYMENU)
+        {
+            return;
+        }
+
+        base.WndProc(ref m);
+    }
+
     // 表示したときにフォーカスは奪わない（クリックしたときだけ前面化）
     protected override bool ShowWithoutActivation => true;
 
-    public void UpdateView(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu, int tempWarnC)
+    /// <param name="coolWaitC">キュー完了後に GPU の冷却を待っている間は、そのしきい値（°C）。待っていなければ null。</param>
+    public void UpdateView(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu, int tempWarnC, int? coolWaitC)
     {
         var rows = new List<Row>(6);
 
@@ -129,7 +147,8 @@ internal sealed class OverlayForm : Form
                 "vram",
                 g.MemPercent >= 95 ? Color.FromArgb(150, 90, 20) : Color.FromArgb(90, 60, 150)));
             Color tc = TempColor(g.TempC, tempWarnC);
-            rows.Add(new Row($"Temp : {g.TempC,3}°C", tc, "temp", default, GradientBar: true));
+            string cooling = coolWaitC is int c ? $"  冷却待ち <{c}°C" : "";
+            rows.Add(new Row($"Temp : {g.TempC,3}°C{cooling}", tc, "temp", default, GradientBar: true));
         }
         else
         {
@@ -391,13 +410,14 @@ internal sealed class OverlayForm : Form
     {
         // 塗りは SourceCopy にする。半透明の上に半透明を重ねると、α値が足し合わされて濃くなるため
         g.CompositingMode = CompositingMode.SourceCopy;
-        g.Clear(Color.FromArgb(_rowAlpha, Background));
+        byte alpha = RowAlpha;
+        g.Clear(Color.FromArgb(alpha, Background));
         int pad = Pad;
         int rowH = RowHeight;
         int barW = size.Width - pad * 2;
         int gap = Gap;
 
-        using var track = new SolidBrush(Color.FromArgb(_rowAlpha, BarTrack));
+        using var track = new SolidBrush(Color.FromArgb(alpha, BarTrack));
         for (int i = 0; i < _rows.Length; i++)
         {
             var row = _rows[i];
@@ -409,7 +429,7 @@ internal sealed class OverlayForm : Form
                 float w = (float)(barW * f);
                 if (w > 0.01f)
                 {
-                    using var bar = new SolidBrush(Color.FromArgb(_rowAlpha, row.GradientBar ? HeatColor(f) : row.BarColor));
+                    using var bar = new SolidBrush(Color.FromArgb(alpha, row.GradientBar ? HeatColor(f) : row.BarColor));
                     g.FillRectangle(bar, rect.X, rect.Y, w, rect.Height);
                 }
             }
@@ -478,10 +498,35 @@ internal sealed class OverlayForm : Form
 
     // ---- 拡大縮小 ----
 
+    /// <summary>Alt+ホイール 1 ノッチ（120）ごとに不透明度を 5% ずつ変える（上で濃く、下で薄く）。</summary>
+    internal static double NextOpacity(double current, int wheelDelta) =>
+        ClampOpacity(Math.Round(current + 0.05 * (wheelDelta / 120.0), 2));
+
+    internal static double ClampOpacity(double o) =>
+        double.IsFinite(o) ? Math.Clamp(o, MinOpacity, 1.0) : 0.85;
+
     protected override void OnMouseWheel(MouseEventArgs e)
     {
         base.OnMouseWheel(e);
-        if ((ModifierKeys & Keys.Control) == 0 || e.Delta == 0)
+        if (e.Delta == 0)
+        {
+            return;
+        }
+
+        if ((ModifierKeys & Keys.Alt) != 0)
+        {
+            double o = NextOpacity(_opacity, e.Delta);
+            if (o != _opacity)
+            {
+                _opacity = o;
+                Render(); // プレビュー枠はキャッシュ済みで不透明のまま。変わるのは行の部分だけ
+                OpacityCommitted?.Invoke(this, _opacity);
+            }
+
+            return;
+        }
+
+        if ((ModifierKeys & Keys.Control) == 0)
         {
             return;
         }

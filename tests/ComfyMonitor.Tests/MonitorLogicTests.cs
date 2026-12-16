@@ -348,3 +348,64 @@ public class StartupRegistrationTests
         Assert.Equal("\"C:\\a b\\x.exe\" --startup", StartupRegistration.BuildCommand("C:\\a b\\x.exe"));
     }
 }
+
+public class CoolDownTrackerTests
+{
+    private static readonly DateTime T0 = new(2026, 12, 16, 22, 0, 0);
+    private static readonly QueueCompletion Done = new(3, TimeSpan.FromMinutes(5));
+
+    [Fact]
+    public void AfterDrain_FiresOnceWhenBelowThreshold()
+    {
+        var c = new CoolDownTracker();
+
+        Assert.Null(c.Update(null, 1, 70, 42, T0));        // 生成中は待たない
+        Assert.False(c.IsWaiting);
+        Assert.Null(c.Update(Done, 0, 68, 42, T0));        // 完了。まだ熱い
+        Assert.True(c.IsWaiting);
+        Assert.Null(c.Update(null, 0, 42, 42, T0.AddSeconds(60)));   // ちょうど 42°C は「下回った」ではない
+        var ready = c.Update(null, 0, 41, 42, T0.AddSeconds(95));
+        Assert.Null(c.Update(null, 0, 40, 42, T0.AddSeconds(96)));   // 2 回目は出ない
+
+        Assert.NotNull(ready);
+        Assert.Equal(41u, ready!.TempC);
+        Assert.Equal(68u, ready.TempAtDrain);
+        Assert.Equal(TimeSpan.FromSeconds(95), ready.WaitedSinceDrain);
+    }
+
+    [Fact]
+    public void RequeuedBeforeCooling_Cancels()
+    {
+        var c = new CoolDownTracker();
+
+        c.Update(Done, 0, 65, 42, T0);
+        Assert.Null(c.Update(null, 2, 60, 42, T0.AddSeconds(10)));  // 冷える前に次を投入した
+        Assert.False(c.IsWaiting);
+        Assert.Null(c.Update(null, 2, 40, 42, T0.AddSeconds(20)));
+    }
+
+    [Fact]
+    public void AlreadyCoolAtDrain_FiresImmediately_AndSurvivesDisconnect()
+    {
+        var c = new CoolDownTracker();
+        Assert.NotNull(c.Update(Done, 0, 39, 42, T0));          // 完了時点で冷えている → 完了通知とまとめる
+
+        c.Update(Done, 0, 60, 42, T0);
+        Assert.Null(c.Update(null, null, null, 42, T0.AddSeconds(5)));  // 未接続・GPU 値なしでも待ち続ける
+        Assert.True(c.IsWaiting);
+        Assert.NotNull(c.Update(null, null, 41, 42, T0.AddSeconds(30)));
+    }
+}
+
+public class OverlayOpacityTests
+{
+    [Theory]
+    [InlineData(0.85, 120, 0.9)]
+    [InlineData(0.85, -120, 0.8)]
+    [InlineData(0.98, 240, 1.0)]   // 上限
+    [InlineData(0.22, -120, 0.2)]  // 下限（真っ透明にして見失わないように）
+    public void NextOpacity_StepsAndClamps(double current, int delta, double expected)
+    {
+        Assert.Equal(expected, OverlayForm.NextOpacity(current, delta), 2);
+    }
+}

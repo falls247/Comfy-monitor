@@ -22,6 +22,7 @@ Temp :  72°C           ← 温度に応じて青→赤に変わるバー
 - **GPU 使用率・VRAM・温度**：NVIDIA のドライバに含まれる NVML で取得する（nvidia-smi と同じ値）。バーは滑らかに伸び縮みする。温度のバーは、30°C（青）から 80°C（赤）の範囲で色が変わる。
 - **画像プレビュー**：直近のプロンプトで保存した画像を、設定した秒数ごとに切り替えて表示する。行の部分は半透明、画像は不透明で表示する。表示中の画像を削除すると、次に切り替わるまでにスライドから外れる。
 - **キュー完了の通知**：キューが 0 になったら、件数と合計時間を Windows の通知で知らせる。
+- **GPU 冷却完了の通知**：キューが 0 になった後、GPU 温度が指定の温度（既定 42°C）を下回ったら、次のキューを入れてよいことを知らせる。冷却を待っている間は、オーバーレイの Temp の行に「冷却待ち」と出る。冷える前に次のキューを入れた場合は通知しない。
 - **Windows 起動時の自動起動**：自動起動のときはトレイに格納したまま起動し、画面には出ない。
 
 ## 必要なもの
@@ -48,6 +49,7 @@ dotnet publish src/ComfyMonitor -c Release -p:PublishSingleFile=true -o publish
 | トレイアイコン／オーバーレイを右クリック | メニュー（下の表） |
 | オーバーレイを左ドラッグ | 移動（位置は保存される） |
 | オーバーレイをクリックしてから Ctrl＋マウスホイール | 拡大・縮小（0.6〜3.0 倍。倍率は保存される） |
+| オーバーレイをクリックしてから Alt＋マウスホイール | 透過度の変更（上で濃く、下で薄く。5% 刻みで 20〜100%。画像プレビューは常に不透明。値は保存される） |
 
 | メニュー | 内容 |
 |---|---|
@@ -56,6 +58,7 @@ dotnet publish src/ComfyMonitor -c Release -p:PublishSingleFile=true -o publish
 | ComfyUI を開く | ブラウザで ComfyUI を開く |
 | 更新間隔 | 0.25〜10 秒 |
 | プレビュー切替間隔 | 1〜30 秒 |
+| GPU 冷却完了を通知 | 冷却完了の通知の ON / OFF |
 | Windows 起動時に開始 | 自動起動の登録・解除 |
 | 設定ファイルを開く | `settings.json` を開く |
 | 終了 | アプリを終了する |
@@ -71,12 +74,14 @@ dotnet publish src/ComfyMonitor -c Release -p:PublishSingleFile=true -o publish
 | `GpuIndex` | `0` | 監視する GPU の番号 |
 | `TempWarnC` | `80` | 温度の数字を橙で表示するしきい値（+5°C 以上で赤） |
 | `TempBarMinC` / `TempBarMaxC` | `30` / `80` | 温度のバーの範囲（青になる温度／赤になる温度） |
-| `OverlayOpacity` | `0.85` | 行の部分の不透明度（0.2〜1.0。画像プレビューは常に不透明） |
+| `OverlayOpacity` | `0.85` | 行の部分の不透明度（0.2〜1.0。Alt＋ホイールでも変えられる。画像プレビューは常に不透明） |
 | `OverlayScale` | `1.0` | オーバーレイの倍率 |
 | `PreviewEnabled` | `true` | 画像プレビューの ON / OFF |
 | `PreviewIntervalSec` | `3.0` | プレビューの切替間隔（秒） |
 | `PreviewMaxImages` | `32` | 1 回のプロンプトから読み込む画像の上限 |
 | `NotifyOnQueueDone` | `true` | キュー完了の通知 |
+| `NotifyOnCoolDown` | `true` | GPU 冷却完了の通知 |
+| `CoolDownTempC` | `42` | 冷却完了とみなす温度（この温度を下回ったら通知） |
 
 ## 注意点
 
