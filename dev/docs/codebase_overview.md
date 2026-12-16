@@ -32,13 +32,19 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 ## 3. ファイルマップ
 | ファイル | 役割 |
 |---|---|
-| `src/ComfyMonitor/Program.cs` | Mutex で二重起動を防ぎ、アプリを起動する |
+| `src/ComfyMonitor/Program.cs` | Mutex で二重起動を防ぐ。自動起動の登録形式を直し、`--startup` 付きならトレイに格納したまま起動する |
 | `TrayAppContext.cs` | Timer、トレイアイコンの描画、メニュー、通知、終了処理 |
-| `OverlayForm.cs` | 枠なし・最前面のウィンドウ。行を自前で描画し（`OnPaint`）、使用率の背景バー、温度の警告色、Ctrl+ホイールでの拡大縮小を扱う |
-| `ComfyClient.cs` | `GET /prompt` と `GET /history?max_items=1` を呼ぶ。失敗したら null を返す |
+| `OverlayForm.cs` | 枠なし・最前面のウィンドウ。行を自前で描画し（`OnPaint`）、使用率の背景バー（`BarAnimator` で滑らかに動かす）、画像プレビューのスライド表示、温度の警告色、Ctrl+ホイールでの拡大縮小を扱う |
+| `ComfyClient.cs` | `GET /prompt`、`GET /history?max_items=1`、`GET /view`（画像）を呼ぶ。失敗したら null を返す |
+| `Thumbnail.cs` | プレビュー用の縮小画像の生成（`Create`）と、枠に収めるサイズの計算（`Fit`） |
+| `PreviewPlaylist.cs` | スライドする画像の並びと位置。削除された画像を参照で 1 枚ずつ外せる（UI 非依存） |
+| `LayeredWindow.cs` | `UpdateLayeredWindow` のラッパー。ピクセルごとのα値でオーバーレイを画面に出す |
+| `EtaEstimator.cs` | 直近の成功した 1 件の実行時間から、キューの残り時間と終了時刻を推定する（UI 非依存） |
+| `BarAnimator.cs` | バーの表示値を目標値へ指数的に近づける（UI 非依存） |
 | `HistoryParser.cs` | history の `status.messages` のタイムスタンプ差から処理時間を出す |
 | `QueueTracker.cs` | キュー数が「>0 → 0」に変わったことを検知し、件数と経過時間をまとめる |
 | `NvmlGpuMonitor.cs` | NVML（NVIDIA Management Library）で GPU 使用率、VRAM、温度を取る |
+| `AppLog.cs` | `%APPDATA%\ComfyMonitor\monitor.log` に、キュー数の変化・通知・例外を追記する（1MB で 1 世代だけ回す） |
 | `Format.cs` | 表示用の文字列を整形する（オーバーレイ、ツールチップ、通知で共用） |
 | `tests/ComfyMonitor.Tests/` | xUnit のテスト |
 
@@ -47,18 +53,26 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 2. `PollAsync` は `ComfyClient.GetQueueRemainingAsync` を呼ぶ。未接続のときは null が返る。
 3. 接続できていれば `GetLastRunAsync` → `HistoryParser.Parse` で `_lastRun` を更新する。未接続の間は前の値を表示し続ける。
 4. `NvmlGpuMonitor.Read` で GPU の値を取る。
-5. `QueueTracker.Update` が完了を検知したら `ShowBalloonTip` で通知する。
-6. `OverlayForm.UpdateView`、`SetTrayIcon`、`_tray.Text` を更新する。
+5. `EtaEstimator.Update` で ETA（推定終了）を計算する。`QueueTracker.Update` が完了を検知したら `ShowBalloonTip` で通知する。
+6. `OverlayForm.UpdateView`、`SetTrayIcon`、`_tray.Text` を更新する。`UpdateView` はバーの目標値を `BarAnimator.SetTarget` に渡し、差があれば `_animTimer`（16ms）を動かす。値が収まると `_animTimer` は止まる。
+7. プレビューが ON で、`_lastRun.PromptId` が `_previewPromptId` と違えば、`LoadPreviewAsync` を待たずに開始する。`/view` から取った画像を `Thumbnail.Create` で長辺 768px に縮小し、`PreviewItem` にまとめて `OverlayForm.SetPreviewImages` に渡す（所有権も移る）。取れなかった画像（削除済みなど）は飛ばす。`_slideTimer` は `PreviewIntervalSec` ごとに `AdvanceSlideAsync` を呼ぶ。次に出す画像を `ComfyClient.ImageExistsAsync`（`HEAD /view`）で確かめ、404 なら `PreviewPlaylist.Remove` で外して次を確かめる。1 枚だけのときも、存在確認のためにタイマーを回す。
 
 ## 5. スレッド規約
 - 処理はすべて UI スレッドで動く（`System.Windows.Forms.Timer` と、await 後に UI のコンテキストへ戻る仕組み）。`ComfyClient` の中だけが `ConfigureAwait(false)` で、呼び出し側は UI のコンテキストに戻る。
-- `_polling` フラグで、前の取得が終わる前に次が始まらないようにしている。HTTP のタイムアウトは 2 秒。
+- `_polling` フラグで、前の取得が終わる前に次が始まらないようにしている。HTTP のタイムアウトは 5 秒。
 - NVML の呼び出しは同期だが一瞬で終わるので、UI スレッドで呼んでよい。
+- 画像のデコードと縮小だけは `Task.Run` で行う。`_previewLoading` で同時に 1 本しか走らせない。終了時は `_shutdown` でキャンセルする。読み込みが終わった時点で OFF・終了・履歴削除になっていたら、結果は捨てる。
+- `AdvanceSlideAsync` は存在確認を await する。戻ってきたら `PreviewPlaylist.Generation` を比べ、その間に並びが差し替わっていたら何もしない。`_checkingSlide` で同時に 1 本しか走らせない。
 
 ## 6. 改修レシピ
 | やりたいこと | 触る場所（順に） | 注意・テスト |
 |---|---|---|
+| 描画を変える | `OverlayForm.DrawRows` / `EnsurePreviewLayer` → `Render` | `Invalidate()` は効かないので、`Render()` を呼ぶ。文字は GDI+ の `DrawString` で描く（`TextRenderer` はα値を壊す） |
 | 表示項目を足す | `GpuSnapshot` か `LastRunInfo` → 取得するクラス → `OverlayForm.UpdateView` に `Row` を追加（バーを出すなら `Fraction` に 0〜1 を渡す）→ `BuildTooltip` | 行の幅は `RowChars` 文字分で固定。ツールチップは 127 文字で切り詰める |
+| 更新間隔の候補を変える | `TrayAppContext.PollChoicesSec` / `SlideChoicesSec` | 候補にない値も settings.json で指定できる |
+| ETA の推定方法を変える（例：直近 N 件の平均にする） | `EtaEstimator.Update` | `EtaEstimatorTests` を直す |
+| バーの追従速度を変える | `BarAnimator.TimeConstantFor` | `BarAnimatorTests` を直す |
+| プレビューの対象画像を変える | `HistoryParser.ParseImages` | `PreviewTests` を直す |
 | 拡大率の刻みや範囲を変える | `OverlayForm.NextScale` / `MinScale` / `MaxScale` | `OverlayScaleTests` を直す |
 | 設定項目を足す | `AppSettings`（範囲の補正は `Load`）→ 使う場所 | 既存の settings.json にキーが無い場合は既定値になる |
 | 通知の条件を変える | `QueueTracker.Update` | `QueueTrackerTests` を直す |
@@ -69,22 +83,35 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | テスト | 守っている仕様 |
 |---|---|
 | `HistoryParserTests` | 成功・エラーのときの処理時間、空や壊れた JSON は null |
-| `QueueTrackerTests` | 流し切ったとき 1 回だけ通知する。再接続して 0 のときは通知しない |
+| `QueueTrackerTests` | 途中で一時的にタイムアウトしても通知を取りこぼさない。流し切ったとき 1 回だけ通知する。再接続して 0 のときは通知しない |
 | `OverlayColorTests` | 温度がしきい値と、しきい値 +5°C を超えたときの色 |
+| `PreviewTests` | output 画像を優先し、無ければ temp を使う。縦横比を保って枠に収める。スライドは最後から最初に戻る |
+| `EtaEstimatorTests` | 連続実行のときは直前の終了時刻を、空のキューに投入したときは投入した時刻を開始時刻にする。エラーの実行時間は使わない。履歴が無いとき・キューが空のときは null |
+| `TempBarTests` | 30°C 以下は 0、80°C 以上は 1 で、その間は比例する。色は青→緑→赤 |
+| `BarAnimatorTests` | τ（時定数）経過で約 63% 進み、目標値に吸着して止まる。時定数は更新間隔の 3 割（80〜1500ms） |
 | `OverlayScaleTests` | Ctrl+ホイール 1 ノッチで 10% ずつ拡大縮小し、0.6〜3.0 倍の範囲に収める |
+| `PreviewPlaylistTests` | 削除された画像を外すとき、表示中の位置を保ち、外した画像を破棄する。最後の 1 枚まで外しても落ちない |
+| `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
 
 `dotnet test tests/ComfyMonitor.Tests` で実行する。
 
 ## 8. 落とし穴
 - `queue_remaining` には**実行中の 1 件も含まれる**。
+- 生成中（特に最後の画像保存）は ComfyUI の応答が遅れ、ポーリングが一時的にタイムアウトする。`QueueTracker` は `ResetAfter`（15 秒）未満の途切れでは状態を保つ。以前はタイムアウト 1 回でリセットしていたため、完了通知を取りこぼしていた。HTTP のタイムアウトも 2 秒から 5 秒に延ばした。`EtaEstimator` も、途切れたときに状態を消さない。
+- 通知が来ないときは、まず `monitor.log` に `queue 1 -> 0` と `notify:` が出ているかを見る。出ているのに表示されない場合は、Windows 側（応答不可モード、通知設定）を疑う。
 - VRAM は `nvmlDeviceGetMemoryInfo_v2` で取っている（nvidia-smi と同じく予約領域を除く）。v1 だと約 300MB 多く出る。v2 が使えないときだけ v1 にフォールバックする。
 - `/history?max_items=1` は最新の 1 件を返す（ComfyUI の `get_history` は `offset<0` のとき末尾から数える）。WebUI で履歴を消すと Last は「--」になる。
 - 処理時間は `execution_start` から `execution_success`/`error`/`interrupted` までで、キューで待った時間は含まない。
 - トレイアイコンは `GetHicon` で作ったハンドルを `DestroyIcon` しないと GDI リークになる。値が変わったときだけ作り直している。
 - 終了時に `_tray.Visible=false` にしないと、トレイにアイコンの残骸が残る。
 - オーバーレイには `WS_EX_NOACTIVATE` を付けていない。付けるとクリックしても前面化できず、Ctrl+ホイールを受け取れない。表示したときにフォーカスを奪わないよう `ShowWithoutActivation` を true にしている。
-- 温度のバーは 0〜100°C を 100% として描く。拡大率は settings.json の `OverlayScale` に保存する。
-- 自動起動はレジストリに exe のパスを登録する。exe を移動したら登録し直す（メニューの項目をいったんオフにしてからオンにする）。
+- 温度のバーは、`TempBarMinC`（既定 30°C）を 0%、`TempBarMaxC`（既定 80°C）を 100% として長さを決める（`TempFraction`）。色は表示中の長さに合わせ、`HeatColor` で青→緑→赤と変わる。文字色の警告（橙・赤）は、これとは別に `TempWarnC` で決まる。
+- ETA は「直近の成功した 1 件の時間 × 残り件数」から、実行中の 1 件の経過時間を引いて求める。ワークフローや解像度が 1 件ごとに違うキューでは外れる。実行中の 1 件が推定時間を超えたら、その 1 件の残りは 0 とみなす。ETA の行のバーは、実行中の 1 件の推定進み具合を表す。
+- history の outputs には、ワークフロー途中の PreviewImage が出す `type=temp` の画像も入る。プレビューは `output` だけを使い、`output` が無いときだけ `temp` を使う。
+- オーバーレイは `Form.Opacity` を使わず、レイヤードウィンドウにしている。行は `OverlayOpacity` の半透明、プレビュー枠は不透明。`OnPaint` は空で、すべて `Render()` が 32bit ARGB のビットマップに描いて `LayeredWindow.Update` で出す。行の塗りは `SourceCopy` で行う（重ね塗りでα値が濃くならないように）。プレビュー枠は `_previewLayer` にキャッシュし、画像・枚数・サイズが変わったとき（`_previewDirty`）だけ描き直す。非表示の間は `Render()` が何もしないので、表示した時（`OnVisibleChanged`）に描く。
+- 更新間隔とプレビューの切替間隔はトレイメニューから変えられ、すぐに反映されて保存される。それ以外の settings.json の変更は、再起動後に反映される。拡大率は settings.json の `OverlayScale` に保存する。
+- 自動起動は、HKCU の Run キーに `"<exe>" --startup` を登録する。`--startup` 付きで起動したときはオーバーレイを出さない（保存済みの `OverlayVisible` は変えない）。古い版で登録した引数なしの値は、起動時に `RefreshIfEnabled` が書き直す。exe を移動したら登録し直す（メニューの項目をいったんオフにしてからオンにする）。
+- プレビュー画像は、ユーザーがすぐ削除することを前提にしている。縮小してメモリに持つのでファイルはロックしない。削除した画像は、遅くとも次の切り替えのとき（`PreviewIntervalSec` 以内）にスライドから外れる。ComfyUI に接続できないときは `ImageExistsAsync` が null を返し、画像は外さない（再起動しただけでプレビューが空にならないように）。
 
 ## 9. 調べ方
 - API を直接見る：`curl http://127.0.0.1:8188/prompt`、`curl "http://127.0.0.1:8188/history?max_items=1"`

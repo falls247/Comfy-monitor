@@ -1,10 +1,18 @@
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Drawing.Text;
 using System.Runtime.InteropServices;
 
 namespace ComfyMonitor;
 
 /// <summary>
-/// 常に最前面・枠なし・半透明の小型表示。各行を自前で描画し、使用率のある行は背景にバーを敷く。
+/// 常に最前面・枠なしの小型表示。各行を自前で描画し、使用率のある行は背景にバーを敷く。
+/// プレビューが ON なら下に正方形の枠を足し、直近のプロンプトの画像を一定間隔で切り替える。
 /// 左ドラッグで移動、クリックで前面化した後 Ctrl+ホイールで拡大縮小、右クリックでトレイと同じメニュー。
+///
+/// 透過：行の部分だけを OverlayOpacity で半透明にし、プレビュー画像は不透明にするため、Form.Opacity は使わない。
+/// レイヤードウィンドウ（WS_EX_LAYERED）に、ピクセルごとのα値を持つビットマップを UpdateLayeredWindow で渡す。
+/// そのため OnPaint は使わず、描画は Render() に集約している。Invalidate() は効かないので、Render() を呼ぶこと。
 /// </summary>
 internal sealed class OverlayForm : Form
 {
@@ -20,12 +28,35 @@ internal sealed class OverlayForm : Form
     internal const double MinScale = 0.6;
     internal const double MaxScale = 3.0;
 
-    /// <summary>1 行分の表示内容。Fraction が null の行はバーを描かない。</summary>
-    private readonly record struct Row(string Text, Color TextColor, double? Fraction, Color BarColor);
+    /// <summary>
+    /// 1 行分の表示内容。BarKey が null の行はバーを描かない。バーの長さは _bars が滑らかに追従させる。
+    /// GradientBar が true の行は、BarColor を使わず、表示中の長さに応じて青→赤のグラデーション色で塗る。
+    /// </summary>
+    private readonly record struct Row(string Text, Color TextColor, string? BarKey, Color BarColor, bool GradientBar = false);
 
     private Row[] _rows = [];
+    private readonly int _tempBarMinC;
+    private readonly int _tempBarMaxC;
+    private readonly byte _rowAlpha; // 行部分の不透明度（0〜255）。プレビューは常に 255
+
+    // バーのアニメーション。動いている間だけ約 60fps で再描画する
+    private readonly BarAnimator _bars = new();
+    private readonly System.Windows.Forms.Timer _animTimer = new() { Interval = 16 };
+    private readonly System.Diagnostics.Stopwatch _animClock = new();
     private double _scale;
     private Font _font;
+
+    // プレビュー。画像はユーザーがいつ削除してもおかしくないので、切り替えの直前に存在を確かめ、消えていれば外す
+    private readonly System.Windows.Forms.Timer _slideTimer = new();
+    private readonly PreviewPlaylist<PreviewItem> _playlist = new();
+    private Func<ImageRef, Task<bool?>>? _imageExists;
+    private bool _checkingSlide;
+    private bool _previewEnabled;
+    private string _previewMessage = "画像なし";
+
+    // プレビュー枠の描画結果のキャッシュ。バーのアニメーション中に、毎フレーム画像を縮小描画しないようにする
+    private Bitmap? _previewLayer;
+    private bool _previewDirty = true;
 
     public event EventHandler<Point>? LocationCommitted;
     public event EventHandler<double>? ScaleCommitted;
@@ -36,27 +67,33 @@ internal sealed class OverlayForm : Form
         ShowInTaskbar = false;
         TopMost = true;
         StartPosition = FormStartPosition.Manual;
-        BackColor = Background;
-        Opacity = settings.OverlayOpacity;
         ContextMenuStrip = menu;
-        DoubleBuffered = true;
-        SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
 
+        _rowAlpha = (byte)Math.Round(Math.Clamp(settings.OverlayOpacity, 0.2, 1.0) * 255);
         _scale = ClampScale(settings.OverlayScale);
+        _tempBarMinC = settings.TempBarMinC;
+        _tempBarMaxC = settings.TempBarMaxC;
         _font = MakeFont(_scale);
-        UpdateView(null, null, null, settings.TempWarnC);
+        _previewEnabled = settings.PreviewEnabled;
+        _slideTimer.Interval = (int)Math.Round(settings.PreviewIntervalSec * 1000);
+        _slideTimer.Tick += async (_, _) => await AdvanceSlideAsync();
+        _bars.TimeConstantMs = BarAnimator.TimeConstantFor(settings.PollIntervalMs);
+        _animTimer.Tick += (_, _) => AnimateBars();
+        UpdateView(null, null, null, null, settings.TempWarnC);
         Location = InitialLocation(settings, Size);
+        KeepOnScreen(); // 保存位置のままだとプレビュー分の高さで画面外にはみ出すことがある
     }
 
-    // Alt+Tab に出さない（ツールウィンドウ扱い）。
+    // Alt+Tab に出さない（ツールウィンドウ扱い）。ピクセルごとの透過のためレイヤードウィンドウにする。
     // Ctrl+ホイールを受けるためにクリックで前面化できる必要があるので WS_EX_NOACTIVATE は付けない
     protected override CreateParams CreateParams
     {
         get
         {
             const int WS_EX_TOOLWINDOW = 0x80;
+            const int WS_EX_LAYERED = 0x80000;
             var cp = base.CreateParams;
-            cp.ExStyle |= WS_EX_TOOLWINDOW;
+            cp.ExStyle |= WS_EX_TOOLWINDOW | WS_EX_LAYERED;
             return cp;
         }
     }
@@ -64,9 +101,9 @@ internal sealed class OverlayForm : Form
     // 表示したときにフォーカスは奪わない（クリックしたときだけ前面化）
     protected override bool ShowWithoutActivation => true;
 
-    public void UpdateView(int? queue, LastRunInfo? last, GpuSnapshot? gpu, int tempWarnC)
+    public void UpdateView(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu, int tempWarnC)
     {
-        var rows = new List<Row>(5);
+        var rows = new List<Row>(6);
 
         rows.Add(queue is int q
             ? new Row($"ComfyUI  Queue: {q}", q > 0 ? Color.LightSkyBlue : Normal, null, default)
@@ -74,16 +111,25 @@ internal sealed class OverlayForm : Form
 
         rows.Add(new Row($"Last : {Format.LastRun(last)}", last?.Status == "error" ? Danger : Normal, null, default));
 
+        // ETA の行のバーは、実行中の 1 件の推定進み具合。キューが空なら 0 に戻す
+        _bars.SetTarget("eta", eta?.CurrentProgress ?? 0);
+        rows.Add(eta is null
+            ? new Row("ETA  : --", Dim, null, default)
+            : new Row($"ETA  : {Format.Eta(eta)}", Color.LightSkyBlue, "eta", Color.FromArgb(25, 95, 120)));
+
         if (gpu is GpuSnapshot g)
         {
-            rows.Add(new Row($"GPU  : {g.UtilPercent,3}%", Normal, g.UtilPercent / 100.0, Color.FromArgb(30, 90, 160)));
+            _bars.SetTarget("gpu", g.UtilPercent / 100.0);
+            _bars.SetTarget("vram", g.MemPercent / 100.0);
+            _bars.SetTarget("temp", TempFraction(g.TempC, _tempBarMinC, _tempBarMaxC));
+            rows.Add(new Row($"GPU  : {g.UtilPercent,3}%", Normal, "gpu", Color.FromArgb(30, 90, 160)));
             rows.Add(new Row(
                 $"VRAM : {Format.Gb(g.MemUsed)} / {Format.Gb(g.MemTotal)} GB ({g.MemPercent:0}%)",
                 g.MemPercent >= 95 ? Warn : Normal,
-                g.MemPercent / 100.0,
+                "vram",
                 g.MemPercent >= 95 ? Color.FromArgb(150, 90, 20) : Color.FromArgb(90, 60, 150)));
             Color tc = TempColor(g.TempC, tempWarnC);
-            rows.Add(new Row($"Temp : {g.TempC,3}°C", tc, g.TempC / 100.0, TempBarColor(g.TempC, tempWarnC)));
+            rows.Add(new Row($"Temp : {g.TempC,3}°C", tc, "temp", default, GradientBar: true));
         }
         else
         {
@@ -94,16 +140,166 @@ internal sealed class OverlayForm : Form
 
         _rows = [.. rows];
         ApplyLayout();
-        Invalidate();
+        if (_bars.IsAnimating && !_animTimer.Enabled)
+        {
+            _animClock.Restart();
+            _animTimer.Start();
+        }
+
+        Render();
+    }
+
+    /// <summary>更新間隔が変わったら、バーの追従速度も合わせる。</summary>
+    public void SetPollInterval(int pollIntervalMs) => _bars.TimeConstantMs = BarAnimator.TimeConstantFor(pollIntervalMs);
+
+    /// <summary>プレビュー画像の切り替え間隔を変える。</summary>
+    public void SetSlideInterval(double seconds) => _slideTimer.Interval = Math.Max(100, (int)Math.Round(seconds * 1000));
+
+    private void AnimateBars()
+    {
+        double dt = _animClock.Elapsed.TotalMilliseconds;
+        _animClock.Restart();
+        if (!_bars.Step(dt))
+        {
+            _animTimer.Stop();
+        }
+
+        Render();
+    }
+
+    // ---- プレビュー ----
+
+    public void SetPreviewEnabled(bool enabled)
+    {
+        _previewEnabled = enabled;
+        if (!enabled)
+        {
+            SetPreviewImages([], "画像なし", null);
+        }
+
+        ApplyLayout();
+        KeepOnScreen();
+        Render();
+    }
+
+    /// <summary>
+    /// 表示する画像を差し替える。items の所有権はこのフォームに移る。
+    /// imageExists は切り替え前の存在確認に使う（true＝ある、false＝削除された、null＝分からないので残す）。
+    /// </summary>
+    public void SetPreviewImages(List<PreviewItem> items, string emptyMessage, Func<ImageRef, Task<bool?>>? imageExists)
+    {
+        _playlist.Replace(items);
+        _imageExists = imageExists;
+        _previewMessage = emptyMessage;
+        // 1 枚だけのときも、削除を検知するためにタイマーを回す
+        _slideTimer.Enabled = _previewEnabled && items.Count > 0;
+        _previewDirty = true;
+        Render();
+    }
+
+    /// <summary>プレビュー枠に表示する文言だけを変える（読み込み中など）。画像は消さない。</summary>
+    public void SetPreviewMessage(string message)
+    {
+        _previewMessage = message;
+        if (_playlist.Count == 0)
+        {
+            _previewDirty = true;
+            Render();
+        }
+    }
+
+    /// <summary>
+    /// 次の画像へ進む。進む前に存在を確かめ、削除されていれば外して、その次を確かめる。
+    /// 1 枚だけのときは、今の画像がまだあるかだけを確かめる。
+    /// </summary>
+    private async Task AdvanceSlideAsync()
+    {
+        if (_checkingSlide || _playlist.Count == 0)
+        {
+            return;
+        }
+
+        _checkingSlide = true;
+        int generation = _playlist.Generation;
+        bool changed = false;
+        try
+        {
+            for (int attempts = _playlist.Count; attempts > 0 && _playlist.Count > 0; attempts--)
+            {
+                var candidate = _playlist.Next!;
+                bool? exists = _imageExists is null ? null : await _imageExists(candidate.Ref);
+                if (generation != _playlist.Generation || IsDisposed)
+                {
+                    return; // 待っている間に、新しいプロンプトの画像に差し替わった
+                }
+
+                if (exists == false)
+                {
+                    _playlist.Remove(candidate);
+                    changed = true;
+                    continue;
+                }
+
+                changed |= _playlist.Current != candidate;
+                _playlist.MoveTo(candidate);
+                break;
+            }
+
+            if (_playlist.Count == 0)
+            {
+                _slideTimer.Stop();
+                _previewMessage = "画像は削除された";
+                changed = true;
+            }
+        }
+        finally
+        {
+            _checkingSlide = false;
+        }
+
+        if (changed)
+        {
+            _previewDirty = true;
+            Render();
+        }
     }
 
     internal static Color TempColor(uint tempC, int warnC) =>
         tempC >= warnC + 5 ? Danger : tempC >= warnC ? Warn : Normal;
 
-    private static Color TempBarColor(uint tempC, int warnC) =>
-        tempC >= warnC + 5 ? Color.FromArgb(160, 45, 30)
-        : tempC >= warnC ? Color.FromArgb(150, 95, 20)
-        : Color.FromArgb(30, 120, 90);
+    /// <summary>温度をバーの長さ（0〜1）に変換する。minC 以下は 0、maxC 以上は 1。</summary>
+    internal static double TempFraction(uint tempC, int minC, int maxC) =>
+        maxC <= minC ? 0 : Math.Clamp((tempC - (double)minC) / (maxC - minC), 0, 1);
+
+    /// <summary>
+    /// 0（青）→ 0.5（緑）→ 1（赤）と色相を回す。白文字が読めるように、明度は低めにする。
+    /// 表示中（アニメーション中）の長さから色を決めるので、色も長さと一緒に滑らかに変わる。
+    /// </summary>
+    internal static Color HeatColor(double fraction)
+    {
+        double hue = 240 * (1 - Math.Clamp(fraction, 0, 1)); // 240°=青, 120°=緑, 0°=赤
+        return FromHsv(hue, 0.85, 0.62);
+    }
+
+    private static Color FromHsv(double hue, double sat, double val)
+    {
+        double c = val * sat;
+        double hp = hue / 60.0;
+        double x = c * (1 - Math.Abs(hp % 2 - 1));
+        (double r, double g, double b) = hp switch
+        {
+            < 1 => (c, x, 0.0),
+            < 2 => (x, c, 0.0),
+            < 3 => (0.0, c, x),
+            < 4 => (0.0, x, c),
+            < 5 => (x, 0.0, c),
+            _ => (c, 0.0, x),
+        };
+        double m = val - c;
+        return Color.FromArgb(ToByte(r + m), ToByte(g + m), ToByte(b + m));
+    }
+
+    private static int ToByte(double v) => (int)Math.Round(Math.Clamp(v, 0, 1) * 255);
 
     /// <summary>Ctrl+ホイール 1 ノッチ（120）ごとに 10% ずつ拡大・縮小する。</summary>
     internal static double NextScale(double current, int wheelDelta)
@@ -121,47 +317,162 @@ internal sealed class OverlayForm : Form
 
     private int Pad => (int)Math.Round(6 * _scale);
 
+    private int Gap => Math.Max(1, (int)Math.Round(2 * _scale));
+
     private int RowHeight => _font.Height + (int)Math.Round(4 * _scale);
+
+    private int RowsBottom => Pad + _rows.Length * RowHeight - Gap;
+
+    private Rectangle PreviewBox
+    {
+        get
+        {
+            int top = RowsBottom + Pad;
+            return new Rectangle(Pad, top, ClientSize.Width - Pad * 2, ClientSize.Height - top - Pad);
+        }
+    }
 
     private void ApplyLayout()
     {
         int textWidth = TextRenderer.MeasureText(new string('0', RowChars), _font).Width;
-        var size = new Size(textWidth + Pad * 2, RowHeight * _rows.Length + Pad * 2 - (int)Math.Round(2 * _scale));
+        int height = RowHeight * _rows.Length + Pad * 2 - (int)Math.Round(2 * _scale);
+        if (_previewEnabled)
+        {
+            height += textWidth + Pad; // 行と同じ幅の正方形の枠
+        }
+
+        var size = new Size(textWidth + Pad * 2, height);
         if (ClientSize != size)
         {
             ClientSize = size;
+            _previewDirty = true;
         }
     }
 
-    protected override void OnPaint(PaintEventArgs e)
+    // レイヤードウィンドウでは WM_PAINT の描画は画面に出ない。描画は Render() で行う
+    protected override void OnPaint(PaintEventArgs e) { }
+
+    protected override void OnPaintBackground(PaintEventArgs e) { }
+
+    protected override void OnVisibleChanged(EventArgs e)
     {
-        var g = e.Graphics;
-        g.Clear(Background);
+        base.OnVisibleChanged(e);
+        Render(); // 非表示の間は描画していないので、表示した時に最新の状態を描く
+    }
+
+    /// <summary>全体を 32bit ARGB のビットマップに描き、UpdateLayeredWindow で画面に出す。</summary>
+    private void Render()
+    {
+        if (!IsHandleCreated || !Visible || IsDisposed || ClientSize.Width <= 0 || ClientSize.Height <= 0)
+        {
+            return;
+        }
+
+        using var frame = new Bitmap(ClientSize.Width, ClientSize.Height, PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(frame))
+        {
+            DrawRows(g, frame.Size);
+            if (_previewEnabled)
+            {
+                var box = PreviewBox;
+                if (box.Width > 0 && box.Height > 0)
+                {
+                    EnsurePreviewLayer(box.Size);
+                    g.CompositingMode = CompositingMode.SourceCopy; // 不透明のまま貼る
+                    g.DrawImageUnscaled(_previewLayer!, box.Location);
+                }
+            }
+        }
+
+        LayeredWindow.Update(this, frame);
+    }
+
+    private void DrawRows(Graphics g, Size size)
+    {
+        // 塗りは SourceCopy にする。半透明の上に半透明を重ねると、α値が足し合わされて濃くなるため
+        g.CompositingMode = CompositingMode.SourceCopy;
+        g.Clear(Color.FromArgb(_rowAlpha, Background));
         int pad = Pad;
         int rowH = RowHeight;
-        int barW = ClientSize.Width - pad * 2;
-        int gap = Math.Max(1, (int)Math.Round(2 * _scale));
+        int barW = size.Width - pad * 2;
+        int gap = Gap;
 
+        using var track = new SolidBrush(Color.FromArgb(_rowAlpha, BarTrack));
         for (int i = 0; i < _rows.Length; i++)
         {
             var row = _rows[i];
             var rect = new Rectangle(pad, pad + i * rowH, barW, rowH - gap);
-
-            if (row.Fraction is double f)
+            if (row.BarKey is string key)
             {
-                using var track = new SolidBrush(BarTrack);
                 g.FillRectangle(track, rect);
-                int w = (int)Math.Round(barW * Math.Clamp(f, 0, 1));
-                if (w > 0)
+                double f = _bars.Get(key);
+                float w = (float)(barW * f);
+                if (w > 0.01f)
                 {
-                    using var bar = new SolidBrush(row.BarColor);
-                    g.FillRectangle(bar, rect with { Width = w });
+                    using var bar = new SolidBrush(Color.FromArgb(_rowAlpha, row.GradientBar ? HeatColor(f) : row.BarColor));
+                    g.FillRectangle(bar, rect.X, rect.Y, w, rect.Height);
                 }
             }
+        }
 
-            var textRect = rect with { X = rect.X + gap * 2, Width = rect.Width - gap * 2 };
-            TextRenderer.DrawText(g, row.Text, _font, textRect, row.TextColor,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine);
+        // 文字は SourceOver で重ねる。GDI（TextRenderer）は α値を壊すので、GDI+ の DrawString を使う
+        g.CompositingMode = CompositingMode.SourceOver;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        using var sf = new StringFormat(StringFormat.GenericTypographic)
+        {
+            LineAlignment = StringAlignment.Center,
+            FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces,
+        };
+        for (int i = 0; i < _rows.Length; i++)
+        {
+            var row = _rows[i];
+            var rect = new RectangleF(pad + gap * 2, pad + i * rowH, barW - gap * 2, rowH - gap);
+            using var brush = new SolidBrush(row.TextColor);
+            g.DrawString(row.Text, _font, brush, rect, sf);
+        }
+    }
+
+    /// <summary>プレビュー枠を不透明なビットマップに描いてキャッシュする。画像・枚数・サイズが変わったときだけ描き直す。</summary>
+    private void EnsurePreviewLayer(Size size)
+    {
+        if (!_previewDirty && _previewLayer is not null && _previewLayer.Size == size)
+        {
+            return;
+        }
+
+        _previewLayer?.Dispose();
+        _previewLayer = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb);
+        _previewDirty = false;
+
+        using var g = Graphics.FromImage(_previewLayer);
+        var box = new Rectangle(Point.Empty, size);
+        g.Clear(BarTrack); // 余白も含めて不透明
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        using var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+
+        if (_playlist.Current is not PreviewItem item)
+        {
+            using var dim = new SolidBrush(Dim);
+            g.DrawString(_previewMessage, _font, dim, box, center);
+            return;
+        }
+
+        var img = item.Image;
+        var fit = Thumbnail.Fit(img.Size, size);
+        var dest = new Rectangle((size.Width - fit.Width) / 2, (size.Height - fit.Height) / 2, fit.Width, fit.Height);
+        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+        g.DrawImage(img, dest);
+
+        if (_playlist.Count > 1)
+        {
+            string label = $"{_playlist.Index + 1}/{_playlist.Count}";
+            var ts = g.MeasureString(label, _font);
+            var lr = new RectangleF(size.Width - ts.Width - 4, size.Height - ts.Height - 2, ts.Width + 2, ts.Height);
+            using var shade = new SolidBrush(Color.FromArgb(160, 0, 0, 0));
+            using var text = new SolidBrush(Normal);
+            g.FillRectangle(shade, lr);
+            g.DrawString(label, _font, text, lr, center);
         }
     }
 
@@ -185,9 +496,10 @@ internal sealed class OverlayForm : Form
         var old = _font;
         _font = MakeFont(_scale);
         old.Dispose();
+        _previewDirty = true;
         ApplyLayout();
         KeepOnScreen();
-        Invalidate();
+        Render();
         ScaleCommitted?.Invoke(this, _scale);
     }
 
@@ -248,6 +560,10 @@ internal sealed class OverlayForm : Form
     {
         if (disposing)
         {
+            _slideTimer.Dispose();
+            _animTimer.Dispose();
+            _playlist.Dispose();
+            _previewLayer?.Dispose();
             _font.Dispose();
         }
 

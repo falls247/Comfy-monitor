@@ -13,6 +13,11 @@ internal static class Program
         }
 
         ApplicationConfiguration.Initialize();
-        Application.Run(new TrayAppContext(AppSettings.Load()));
+        bool atStartup = Environment.GetCommandLineArgs().Skip(1)
+            .Any(a => string.Equals(a, StartupRegistration.StartupArg, StringComparison.OrdinalIgnoreCase));
+        // 古い版（引数なし）で登録されていると --startup が付かず前面に出てしまうので、起動のたびに形式を直す
+        StartupRegistration.RefreshIfEnabled();
+
+        Application.Run(new TrayAppContext(AppSettings.Load(), atStartup));
     }
 }

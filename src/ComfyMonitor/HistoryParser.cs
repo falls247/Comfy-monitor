@@ -2,8 +2,13 @@ using System.Text.Json;
 
 namespace ComfyMonitor;
 
-/// <summary>直近 1 件のプロンプト実行結果。</summary>
-internal sealed record LastRunInfo(string PromptId, TimeSpan? Duration, string Status);
+/// <summary>ComfyUI の /view で取得できる画像の参照。Type は "output"（保存画像）か "temp"（プレビュー用の一時画像）。</summary>
+internal sealed record ImageRef(string Filename, string Subfolder, string Type);
+
+/// <summary>直近 1 件のプロンプト実行結果。Images は保存画像を優先し、無ければ一時画像。</summary>
+/// EndedAt は実行終了時刻（history のタイムスタンプ）。ETA の計算で、次の 1 件の開始時刻として使う。
+internal sealed record LastRunInfo(
+    string PromptId, TimeSpan? Duration, string Status, IReadOnlyList<ImageRef> Images, DateTimeOffset? EndedAt = null);
 
 /// <summary>ComfyUI の GET /history?max_items=1 の応答を解釈する。</summary>
 internal static class HistoryParser
@@ -74,11 +79,51 @@ internal static class HistoryParser
             TimeSpan? duration = start is long s && end is long e && e >= s
                 ? TimeSpan.FromMilliseconds(e - s)
                 : null;
-            return new LastRunInfo(entry.Name, duration, statusStr);
+            DateTimeOffset? endedAt = end is long ms ? DateTimeOffset.FromUnixTimeMilliseconds(ms) : null;
+            return new LastRunInfo(entry.Name, duration, statusStr, ParseImages(entry.Value), endedAt);
         }
         catch (JsonException)
         {
             return null;
         }
     }
+
+    /// <summary>
+    /// outputs.&lt;node_id&gt;.images[] を集める。ワークフロー途中の PreviewImage が出す temp 画像も混ざるため、
+    /// output があれば output だけ、無ければ temp を返す。並び順は応答の順（ノード順）。
+    /// </summary>
+    private static IReadOnlyList<ImageRef> ParseImages(JsonElement entry)
+    {
+        if (!entry.TryGetProperty("outputs", out var outputs) || outputs.ValueKind != JsonValueKind.Object)
+        {
+            return [];
+        }
+
+        var all = new List<ImageRef>();
+        foreach (var node in outputs.EnumerateObject())
+        {
+            if (node.Value.ValueKind != JsonValueKind.Object
+                || !node.Value.TryGetProperty("images", out var images)
+                || images.ValueKind != JsonValueKind.Array)
+            {
+                continue;
+            }
+
+            foreach (var img in images.EnumerateArray())
+            {
+                if (img.ValueKind == JsonValueKind.Object
+                    && img.TryGetProperty("filename", out var fn) && fn.ValueKind == JsonValueKind.String
+                    && fn.GetString() is { Length: > 0 } name)
+                {
+                    all.Add(new ImageRef(name, GetString(img, "subfolder") ?? "", GetString(img, "type") ?? "output"));
+                }
+            }
+        }
+
+        var outputsOnly = all.Where(i => i.Type == "output").ToList();
+        return outputsOnly.Count > 0 ? outputsOnly : all;
+    }
+
+    private static string? GetString(JsonElement e, string name) =>
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 }

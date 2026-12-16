@@ -5,11 +5,16 @@ internal sealed record QueueCompletion(int PromptCount, TimeSpan Elapsed);
 
 /// <summary>
 /// ポーリング結果からキューの「&gt;0 → 0」遷移を検知する。UI に依存しない純粋ロジック。
-/// 未接続（null）を挟んだ場合は状態をリセットし、復帰直後の 0 で誤通知しない。
+/// 生成中の ComfyUI は応答が遅れ、ポーリングが一時的にタイムアウト（null）することがある。
+/// これでリセットすると完了通知を取りこぼすので、短い途切れでは状態を保つ。
+/// ResetAfter 以上つながらなかったときだけ「ComfyUI が再起動した」とみなしてリセットし、復帰直後の 0 で誤通知しない。
 /// </summary>
 internal sealed class QueueTracker
 {
+    public static readonly TimeSpan ResetAfter = TimeSpan.FromSeconds(15);
+
     private int? _prev;
+    private DateTime? _disconnectedSince;
     private DateTime _batchStart;
     private int _processed;
 
@@ -19,9 +24,22 @@ internal sealed class QueueTracker
     {
         if (queueRemaining is not int q)
         {
-            _prev = null;
+            _disconnectedSince ??= now;
+            if (now - _disconnectedSince >= ResetAfter)
+            {
+                _prev = null;
+            }
+
             return null;
         }
+
+        // 長く途切れた後に復帰した場合は、途中の null を見ていなくてもリセットする
+        if (_disconnectedSince is DateTime since && now - since >= ResetAfter)
+        {
+            _prev = null;
+        }
+
+        _disconnectedSince = null;
 
         QueueCompletion? result = null;
         int prev = _prev ?? 0;

@@ -13,5 +13,16 @@ internal static class Format
         : last.Duration is TimeSpan d ? $"{Duration(d)} ({last.Status})"
         : $"-- ({last.Status})";
 
+    /// <summary>カウントダウン用。秒は切り上げ（残り 0.4 秒を 0:00 と出さない）。例：0:42、12:05、1:02:03</summary>
+    public static string Countdown(TimeSpan t)
+    {
+        long sec = (long)Math.Ceiling(Math.Max(0, t.TotalSeconds));
+        return sec >= 3600 ? $"{sec / 3600}:{sec / 60 % 60:00}:{sec % 60:00}" : $"{sec / 60}:{sec % 60:00}";
+    }
+
+    /// <summary>例：12:05 (21:45:12)。終了時刻はローカル時刻で、時・分・秒まで出す。</summary>
+    public static string Eta(EtaInfo? eta) =>
+        eta is null ? "--" : $"{Countdown(eta.Remaining)} ({eta.FinishAt.ToLocalTime():HH:mm:ss})";
+
     public static string Gb(ulong bytes) => (bytes / 1024.0 / 1024 / 1024).ToString("0.0");
 }

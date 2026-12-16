@@ -1,3 +1,5 @@
+using System.Drawing;
+
 namespace ComfyMonitor.Tests;
 
 public class HistoryParserTests
@@ -71,6 +73,21 @@ public class QueueTrackerTests
     }
 
     [Fact]
+    public void TransientTimeout_StillFiresOnDrain()
+    {
+        // 生成の終盤で 1 回だけタイムアウトしても、完了通知を取りこぼさない
+        var t = new QueueTracker();
+
+        Assert.Null(t.Update(2, T0));
+        Assert.Null(t.Update(1, T0.AddSeconds(30)));
+        Assert.Null(t.Update(null, T0.AddSeconds(60)));
+        var done = t.Update(0, T0.AddSeconds(62));
+
+        Assert.NotNull(done);
+        Assert.Equal(2, done!.PromptCount);
+    }
+
+    [Fact]
     public void ReconnectAtZero_DoesNotFire()
     {
         var t = new QueueTracker();
@@ -103,5 +120,231 @@ public class OverlayScaleTests
     public void NextScale_StepsAndClamps(double current, int delta, double expected)
     {
         Assert.Equal(expected, OverlayForm.NextScale(current, delta), 2);
+    }
+}
+
+public class PreviewTests
+{
+    [Fact]
+    public void Parse_PrefersOutputImagesOverTemp()
+    {
+        // 実データと同じ形: PreviewImage(temp) と SaveImage(output) が混在
+        const string json = """
+            {"p1": {"status": {"status_str": "success", "messages": []}, "outputs": {
+              "199": {"images": [{"filename": "ComfyUI_temp_a_00424_.png", "subfolder": "", "type": "temp"}]},
+              "103": {"images": [
+                {"filename": "ComfyUI_170194_.png", "subfolder": "", "type": "output"},
+                {"filename": "ComfyUI_170195_.png", "subfolder": "sub", "type": "output"}]},
+              "50": {"text": ["not an image"]}
+            }}}
+            """;
+
+        var r = HistoryParser.Parse(json)!;
+
+        Assert.Equal(["ComfyUI_170194_.png", "ComfyUI_170195_.png"], r.Images.Select(i => i.Filename));
+        Assert.Equal("sub", r.Images[1].Subfolder);
+    }
+
+    [Fact]
+    public void Parse_FallsBackToTempWhenNoOutput()
+    {
+        const string json = """
+            {"p1": {"status": {"status_str": "success", "messages": []}, "outputs": {
+              "9": {"images": [{"filename": "t.png", "subfolder": "", "type": "temp"}]}}}}
+            """;
+
+        Assert.Equal("temp", Assert.Single(HistoryParser.Parse(json)!.Images).Type);
+    }
+
+    [Theory]
+    [InlineData(1024, 1536, 256, 256, false, 171, 256)] // 縦長を枠に収める
+    [InlineData(100, 50, 256, 256, false, 100, 50)]     // 小さい画像は拡大しない
+    [InlineData(100, 50, 256, 256, true, 256, 128)]     // 表示時は枠いっぱいに拡大
+    public void Fit_KeepsAspectRatio(int sw, int sh, int bw, int bh, bool up, int ew, int eh)
+    {
+        Assert.Equal(new Size(ew, eh), Thumbnail.Fit(new Size(sw, sh), new Size(bw, bh), up));
+    }
+
+}
+
+public class BarAnimatorTests
+{
+    [Fact]
+    public void Step_ApproachesTargetSmoothlyThenStops()
+    {
+        var a = new BarAnimator { TimeConstantMs = 100 };
+        a.SetTarget("gpu", 0.0); // 初回は即時
+        Assert.False(a.IsAnimating);
+
+        a.SetTarget("gpu", 1.0);
+        Assert.True(a.Step(100));
+        Assert.Equal(1 - Math.Exp(-1), a.Get("gpu"), 6); // τ 経過で約 63%
+
+        for (int i = 0; i < 100 && a.Step(16); i++) { }
+        Assert.False(a.IsAnimating);
+        Assert.Equal(1.0, a.Get("gpu"));
+    }
+
+    [Theory]
+    [InlineData(1000, 300)]
+    [InlineData(100, 80)]      // 下限
+    [InlineData(10000, 1500)]  // 上限
+    public void TimeConstantFor_ScalesWithPollInterval(int pollMs, double expected)
+    {
+        Assert.Equal(expected, BarAnimator.TimeConstantFor(pollMs));
+    }
+}
+
+public class EtaEstimatorTests
+{
+    private static readonly DateTimeOffset T0 = new(2026, 12, 16, 21, 0, 0, TimeSpan.FromHours(9));
+
+    private static LastRunInfo Run(string status, double sec, DateTimeOffset endedAt) =>
+        new("p", TimeSpan.FromSeconds(sec), status, [], endedAt);
+
+    [Fact]
+    public void Continuous_UsesPreviousEndAsCurrentStart()
+    {
+        var e = new EtaEstimator();
+        // 直前の 1 件が 40 秒で 21:00:00 に終わり、10 秒経過。残り 3 件（実行中 1 + 待ち 2）
+        var eta = e.Update(3, Run("success", 40, T0), T0.AddSeconds(10))!;
+
+        Assert.Equal(TimeSpan.FromSeconds(40 * 2 + 30), eta.Remaining);
+        Assert.Equal(T0.AddSeconds(120), eta.FinishAt);
+        Assert.Equal(0.25, eta.CurrentProgress, 6);
+        Assert.Equal("1:50 (21:02:00)", Format.Eta(eta));
+    }
+
+    [Fact]
+    public void QueuedAfterIdle_StartsFromEnqueueTime()
+    {
+        var e = new EtaEstimator();
+        var last = Run("success", 60, T0.AddHours(-1)); // 1 時間前に終わった実行
+        Assert.Null(e.Update(0, last, T0));
+        var eta = e.Update(1, last, T0.AddSeconds(1))!;
+        eta = e.Update(1, last, T0.AddSeconds(21))!;
+
+        Assert.Equal(TimeSpan.FromSeconds(40), eta.Remaining); // 0→1 になってから 20 秒経過
+    }
+
+    [Fact]
+    public void ErrorRun_DoesNotReplacePerPromptTime()
+    {
+        var e = new EtaEstimator();
+        e.Update(2, Run("success", 30, T0), T0);
+        var eta = e.Update(1, Run("error", 0.2, T0.AddSeconds(30)), T0.AddSeconds(30))!;
+
+        Assert.Equal(TimeSpan.FromSeconds(30), eta.Remaining);
+    }
+
+    [Fact]
+    public void NoHistoryOrEmptyQueue_ReturnsNull()
+    {
+        var e = new EtaEstimator();
+        Assert.Null(e.Update(3, null, T0));
+        Assert.Null(e.Update(0, Run("success", 30, T0), T0));
+        Assert.Null(e.Update(null, Run("success", 30, T0), T0));
+    }
+}
+
+public class TempBarTests
+{
+    [Theory]
+    [InlineData(25u, 0.0)]  // 30°C 未満は 0
+    [InlineData(30u, 0.0)]
+    [InlineData(55u, 0.5)]
+    [InlineData(80u, 1.0)]
+    [InlineData(92u, 1.0)]  // 80°C 超は 1
+    public void TempFraction_Maps30To80(uint temp, double expected)
+    {
+        Assert.Equal(expected, OverlayForm.TempFraction(temp, 30, 80), 6);
+    }
+
+    [Fact]
+    public void HeatColor_GoesFromBlueToRed()
+    {
+        var cold = OverlayForm.HeatColor(0);
+        var mid = OverlayForm.HeatColor(0.5);
+        var hot = OverlayForm.HeatColor(1);
+
+        Assert.True(cold.B > cold.R && cold.B > cold.G);
+        Assert.True(mid.G > mid.R && mid.G > mid.B);
+        Assert.True(hot.R > hot.G && hot.R > hot.B);
+    }
+}
+
+public class PreviewPlaylistTests
+{
+    private sealed class Item(string name) : IDisposable
+    {
+        public string Name { get; } = name;
+        public bool Disposed { get; private set; }
+        public void Dispose() => Disposed = true;
+    }
+
+    [Fact]
+    public void Remove_DeletedItem_DisposesAndKeepsCurrent()
+    {
+        Item a = new("a"), b = new("b"), c = new("c");
+        using var p = new PreviewPlaylist<Item>();
+        p.Replace([a, b, c]);
+        p.MoveTo(c);
+
+        Assert.True(p.Remove(a)); // ユーザーが a を削除した
+
+        Assert.True(a.Disposed);
+        Assert.Same(c, p.Current);
+        Assert.Same(b, p.Next);
+        Assert.Equal(2, p.Count);
+    }
+
+    [Fact]
+    public void Remove_CurrentLastItem_WrapsAndEmptyIsSafe()
+    {
+        Item a = new("a"), b = new("b");
+        using var p = new PreviewPlaylist<Item>();
+        p.Replace([a, b]);
+        p.MoveTo(b);
+
+        p.Remove(b);
+        Assert.Same(a, p.Current);
+        Assert.Same(a, p.Next); // 1 枚なら次も自分（存在確認だけ行う）
+
+        p.Remove(a);
+        Assert.Null(p.Current);
+        Assert.False(p.MoveTo(a));
+    }
+
+    [Fact]
+    public void Replace_DisposesOldAndBumpsGeneration()
+    {
+        Item a = new("a");
+        using var p = new PreviewPlaylist<Item>();
+        p.Replace([a]);
+        int gen = p.Generation;
+
+        p.Replace([new Item("x")]);
+
+        Assert.True(a.Disposed);
+        Assert.NotEqual(gen, p.Generation);
+    }
+}
+
+public class StartupRegistrationTests
+{
+    [Theory]
+    [InlineData("\"C:\\Apps\\Comfy Monitor\\ComfyMonitor.exe\" --startup", "C:\\Apps\\Comfy Monitor\\ComfyMonitor.exe")]
+    [InlineData("\"C:\\a\\ComfyMonitor.exe\"", "C:\\a\\ComfyMonitor.exe")] // 古い形式
+    [InlineData("C:\\a\\ComfyMonitor.exe --startup", "C:\\a\\ComfyMonitor.exe")]
+    [InlineData("", null)]
+    public void ParseExePath_HandlesQuotedAndArgs(string command, string? expected)
+    {
+        Assert.Equal(expected, StartupRegistration.ParseExePath(command));
+    }
+
+    [Fact]
+    public void BuildCommand_AddsStartupArg()
+    {
+        Assert.Equal("\"C:\\a b\\x.exe\" --startup", StartupRegistration.BuildCommand("C:\\a b\\x.exe"));
     }
 }

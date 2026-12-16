@@ -13,17 +13,27 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly ComfyClient _comfy;
     private readonly NvmlGpuMonitor _gpu;
     private readonly QueueTracker _tracker = new();
+    private readonly EtaEstimator _eta = new();
     private readonly NotifyIcon _tray;
     private readonly OverlayForm _overlay;
     private readonly ToolStripMenuItem _overlayItem;
+    private readonly ToolStripMenuItem _previewItem;
     private readonly ToolStripMenuItem _startupItem;
     private readonly System.Windows.Forms.Timer _timer;
 
     private bool _polling;
+    private int? _lastLoggedQueue = -1; // 起動して最初の値も記録するため、あり得ない値で始める
+    private bool _previewLoading;
+    private string? _previewPromptId; // プレビューに読み込み済み（または読み込み中）のプロンプト
+    private readonly CancellationTokenSource _shutdown = new();
+
+    // 拡大 3 倍でも粗くならない程度の長辺。これ以上はメモリだけ増える
+    private const int PreviewMaxSide = 768;
     private LastRunInfo? _lastRun;
     private string _iconKey = "";
 
-    public TrayAppContext(AppSettings settings)
+    /// <param name="launchedAtStartup">Windows 起動時の自動起動なら true。トレイに格納したままで、オーバーレイは出さない。</param>
+    public TrayAppContext(AppSettings settings, bool launchedAtStartup = false)
     {
         _settings = settings;
         _comfy = new ComfyClient(settings.BaseUrl);
@@ -33,11 +43,19 @@ internal sealed class TrayAppContext : ApplicationContext
         {
             Checked = settings.OverlayVisible,
         };
+        _previewItem = new ToolStripMenuItem("プレビューを表示", null, (_, _) => TogglePreview())
+        {
+            Checked = settings.PreviewEnabled,
+        };
         _startupItem = new ToolStripMenuItem("Windows 起動時に開始", null, (_, _) => ToggleStartup());
 
         var menu = new ContextMenuStrip();
         menu.Items.Add(_overlayItem);
+        menu.Items.Add(_previewItem);
         menu.Items.Add("ComfyUI を開く", null, (_, _) => OpenUrl(_settings.BaseUrl));
+        menu.Items.Add(new ToolStripSeparator());
+        menu.Items.Add(BuildChoiceMenu("更新間隔", PollChoicesSec, () => _settings.PollIntervalMs / 1000.0, SetPollInterval));
+        menu.Items.Add(BuildChoiceMenu("プレビュー切替間隔", SlideChoicesSec, () => _settings.PreviewIntervalSec, SetSlideInterval));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(_startupItem);
         menu.Items.Add("設定ファイルを開く", null, (_, _) => OpenUrl(AppSettings.FilePath));
@@ -72,11 +90,14 @@ internal sealed class TrayAppContext : ApplicationContext
             _settings.OverlayScale = s;
             _settings.Save();
         };
-        _overlay.UpdateView(null, null, _gpu.Read(), settings.TempWarnC);
-        if (settings.OverlayVisible)
+        _overlay.UpdateView(null, null, null, _gpu.Read(), settings.TempWarnC);
+        // 自動起動のときは前面に出さない（保存済みの OverlayVisible は変えないので、次に手動で起動すれば出る）
+        if (settings.OverlayVisible && !launchedAtStartup)
         {
             _overlay.Show();
         }
+
+        _overlayItem.Checked = _overlay.Visible;
 
         _timer = new System.Windows.Forms.Timer { Interval = settings.PollIntervalMs };
         _timer.Tick += async (_, _) => await PollAsync();
@@ -100,17 +121,37 @@ internal sealed class TrayAppContext : ApplicationContext
             if (queue is not null)
             {
                 _lastRun = await _comfy.GetLastRunAsync();
+                if (_lastRun is null && _previewPromptId is not null)
+                {
+                    // 履歴が消された
+                    _previewPromptId = null;
+                    _overlay.SetPreviewImages([], "画像なし", null);
+                }
             }
 
             var gpu = _gpu.Read();
             var done = _tracker.Update(queue, DateTime.Now);
+            var eta = _eta.Update(queue, _lastRun, DateTimeOffset.Now);
 
-            _overlay.UpdateView(queue, _lastRun, gpu, _settings.TempWarnC);
+            if (_settings.PreviewEnabled && !_previewLoading && _lastRun is { } run && run.PromptId != _previewPromptId)
+            {
+                _ = LoadPreviewAsync(run); // 待たない。ステータス表示の更新を画像の読み込みで遅らせない
+            }
+
+            _overlay.UpdateView(queue, _lastRun, eta, gpu, _settings.TempWarnC);
             SetTrayIcon(queue);
-            _tray.Text = Truncate(BuildTooltip(queue, _lastRun, gpu), 127);
+            _tray.Text = Truncate(BuildTooltip(queue, _lastRun, eta, gpu), 127);
+
+            if (queue != _lastLoggedQueue)
+            {
+                string from = _lastLoggedQueue == -1 ? "起動" : _lastLoggedQueue?.ToString() ?? "未接続";
+                AppLog.Write($"queue {from} -> {(queue?.ToString() ?? "未接続")}");
+                _lastLoggedQueue = queue;
+            }
 
             if (done is not null && _settings.NotifyOnQueueDone)
             {
+                AppLog.Write($"notify: {done.PromptCount} 件 / {Format.Duration(done.Elapsed)}");
                 _tray.ShowBalloonTip(
                     5000,
                     "ComfyUI キュー完了",
@@ -120,7 +161,7 @@ internal sealed class TrayAppContext : ApplicationContext
         }
         catch (Exception ex)
         {
-            Debug.WriteLine(ex);
+            AppLog.Write($"poll error: {ex}");
         }
         finally
         {
@@ -128,9 +169,111 @@ internal sealed class TrayAppContext : ApplicationContext
         }
     }
 
-    private static string BuildTooltip(int? queue, LastRunInfo? last, GpuSnapshot? gpu)
+    /// <summary>直近のプロンプトの画像を縮小して読み込み、オーバーレイに渡す。UI スレッドから呼ぶ。</summary>
+    private async Task LoadPreviewAsync(LastRunInfo run)
+    {
+        _previewLoading = true;
+        _previewPromptId = run.PromptId;
+        var loaded = new List<PreviewItem>();
+        try
+        {
+            if (run.Images.Count > 0)
+            {
+                _overlay.SetPreviewMessage("読み込み中…");
+            }
+
+            foreach (var img in run.Images.Take(_settings.PreviewMaxImages))
+            {
+                // 生成直後にユーザーが削除していることもある。取れなかった画像（404 など）は飛ばす
+                var bmp = await _comfy.GetThumbnailAsync(img, PreviewMaxSide, _shutdown.Token);
+                if (bmp is not null)
+                {
+                    loaded.Add(new PreviewItem(img, bmp));
+                }
+            }
+
+            if (_shutdown.IsCancellationRequested || !_settings.PreviewEnabled || _previewPromptId != run.PromptId)
+            {
+                loaded.ForEach(b => b.Dispose()); // 途中で OFF / 終了 / 履歴削除された
+                return;
+            }
+
+            string empty = run.Images.Count == 0 ? "画像なし" : "画像は削除されたか取得できない";
+            _overlay.SetPreviewImages(loaded, empty, img => _comfy.ImageExistsAsync(img, _shutdown.Token));
+        }
+        catch (Exception ex)
+        {
+            loaded.ForEach(b => b.Dispose());
+            Debug.WriteLine(ex);
+        }
+        finally
+        {
+            _previewLoading = false;
+        }
+    }
+
+    private static readonly double[] PollChoicesSec = [0.25, 0.5, 1, 2, 5, 10];
+    private static readonly double[] SlideChoicesSec = [1, 2, 3, 5, 10, 30];
+
+    /// <summary>
+    /// 秒数を選ぶサブメニュー。開くたびに現在値にチェックを付け直す。
+    /// 候補にない値も settings.json で指定でき、そのときはどれにもチェックが付かない。
+    /// </summary>
+    private static ToolStripMenuItem BuildChoiceMenu(string title, double[] choices, Func<double> current, Action<double> apply)
+    {
+        var parent = new ToolStripMenuItem(title);
+        foreach (double sec in choices)
+        {
+            var item = new ToolStripMenuItem($"{sec:0.##} 秒") { Tag = sec };
+            item.Click += (_, _) => apply(sec);
+            parent.DropDownItems.Add(item);
+        }
+
+        parent.DropDownOpening += (_, _) =>
+        {
+            double cur = current();
+            foreach (ToolStripMenuItem item in parent.DropDownItems)
+            {
+                item.Checked = Math.Abs((double)item.Tag! - cur) < 0.001;
+            }
+        };
+        return parent;
+    }
+
+    private void SetPollInterval(double sec)
+    {
+        int ms = (int)Math.Round(sec * 1000);
+        _settings.PollIntervalMs = ms;
+        _settings.Save();
+        _timer.Interval = ms;
+        _overlay.SetPollInterval(ms);
+    }
+
+    private void SetSlideInterval(double sec)
+    {
+        _settings.PreviewIntervalSec = sec;
+        _settings.Save();
+        _overlay.SetSlideInterval(sec);
+    }
+
+    private void TogglePreview()
+    {
+        bool enabled = !_settings.PreviewEnabled;
+        _settings.PreviewEnabled = enabled;
+        _settings.Save();
+        _previewItem.Checked = enabled;
+        _previewPromptId = null; // ON に戻したとき、次のポーリングで読み直す
+        _overlay.SetPreviewEnabled(enabled);
+    }
+
+    private static string BuildTooltip(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu)
     {
         string q = queue is int n ? $"Queue {n}" : "ComfyUI 未接続";
+        if (eta is not null)
+        {
+            q += $"  ETA {Format.Eta(eta)}";
+        }
+
         string g = gpu is GpuSnapshot s
             ? $"GPU {s.UtilPercent}% {s.TempC}°C\nVRAM {Format.Gb(s.MemUsed)}/{Format.Gb(s.MemTotal)}GB ({s.MemPercent:0}%)"
             : "GPU N/A";
@@ -241,12 +384,14 @@ internal sealed class TrayAppContext : ApplicationContext
     protected override void ExitThreadCore()
     {
         _timer.Stop();
+        _shutdown.Cancel();
         _tray.Visible = false; // 先に消さないとトレイに残骸が残る
         _tray.Icon?.Dispose();
         _tray.Dispose();
         _overlay.Close();
         _gpu.Dispose();
         _comfy.Dispose();
+        _shutdown.Dispose();
         base.ExitThreadCore();
     }
 }

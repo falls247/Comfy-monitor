@@ -10,12 +10,17 @@ internal sealed class AppSettings
     public int PollIntervalMs { get; set; } = 1000;
     public int GpuIndex { get; set; } = 0;
     public int TempWarnC { get; set; } = 80;
+    public int TempBarMinC { get; set; } = 30; // Temp バーの 0%（青）
+    public int TempBarMaxC { get; set; } = 80; // Temp バーの 100%（赤）
     public double OverlayOpacity { get; set; } = 0.85;
     public bool OverlayVisible { get; set; } = true;
     public int? OverlayX { get; set; }
     public int? OverlayY { get; set; }
     public double OverlayScale { get; set; } = 1.0;
     public bool NotifyOnQueueDone { get; set; } = true;
+    public bool PreviewEnabled { get; set; } = true;
+    public double PreviewIntervalSec { get; set; } = 3.0;
+    public int PreviewMaxImages { get; set; } = 32;
 
     public static string Directory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ComfyMonitor");
@@ -39,6 +44,12 @@ internal sealed class AppSettings
                     s.PollIntervalMs = Math.Clamp(s.PollIntervalMs, 250, 60_000);
                     s.OverlayOpacity = Math.Clamp(s.OverlayOpacity, 0.2, 1.0);
                     s.OverlayScale = OverlayForm.ClampScale(s.OverlayScale);
+                    if (s.TempBarMaxC <= s.TempBarMinC)
+                    {
+                        (s.TempBarMinC, s.TempBarMaxC) = (30, 80);
+                    }
+                    s.PreviewIntervalSec = double.IsFinite(s.PreviewIntervalSec) ? Math.Clamp(s.PreviewIntervalSec, 0.5, 3600) : 3.0;
+                    s.PreviewMaxImages = Math.Clamp(s.PreviewMaxImages, 1, 256);
                     return s;
                 }
             }
