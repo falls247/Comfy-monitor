@@ -20,6 +20,8 @@ internal sealed class AppSettings
     public bool NotifyOnQueueDone { get; set; } = true;
     public bool NotifyOnCoolDown { get; set; } = true; // キュー完了後、GPU が CoolDownTempC 未満に冷えたら通知
     public int CoolDownTempC { get; set; } = 42;
+    public bool ShowCpu { get; set; } = true; // オーバーレイに CPU 使用率の行を出す
+    public bool ShowMem { get; set; } = true; // オーバーレイにシステムのメモリ使用量の行を出す
     public bool PreviewEnabled { get; set; } = true;
     public double PreviewIntervalSec { get; set; } = 3.0;
     public int PreviewMaxImages { get; set; } = 32;

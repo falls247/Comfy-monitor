@@ -12,6 +12,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly AppSettings _settings;
     private ComfyClient _comfy;      // settings.json で Host/Port が変わったら作り直す
     private NvmlGpuMonitor _gpu;     // GpuIndex が変わったら作り直す
+    private readonly SystemMonitor _sys = new();
     private readonly SettingsWatcher _settingsWatcher;
     private readonly ToolStripMenuItem _coolDownItem;
     private readonly QueueTracker _tracker = new();
@@ -22,6 +23,8 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly ToolStripMenuItem _overlayItem;
     private readonly ToolStripMenuItem _previewItem;
     private readonly ToolStripMenuItem _startupItem;
+    private readonly ToolStripMenuItem _cpuItem;
+    private readonly ToolStripMenuItem _memItem;
     private readonly System.Windows.Forms.Timer _timer;
 
     private bool _polling;
@@ -56,10 +59,30 @@ internal sealed class TrayAppContext : ApplicationContext
             Checked = settings.PreviewEnabled,
         };
         _startupItem = new ToolStripMenuItem("Windows 起動時に開始", null, (_, _) => ToggleStartup());
+        _cpuItem = new ToolStripMenuItem("CPU 使用率", null, (_, _) => ToggleSystemRow(cpu: true))
+        {
+            Checked = settings.ShowCpu,
+        };
+        _memItem = new ToolStripMenuItem("メモリ使用量", null, (_, _) => ToggleSystemRow(cpu: false))
+        {
+            Checked = settings.ShowMem,
+        };
+        var rowsMenu = new ToolStripMenuItem("表示する項目");
+        rowsMenu.DropDownItems.Add(_cpuItem);
+        rowsMenu.DropDownItems.Add(_memItem);
+        // 項目を選んでもメニューを閉じない（続けて切り替えられるように）
+        rowsMenu.DropDown.Closing += (_, e) =>
+        {
+            if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked)
+            {
+                e.Cancel = true;
+            }
+        };
 
         var menu = new ContextMenuStrip();
         menu.Items.Add(_overlayItem);
         menu.Items.Add(_previewItem);
+        menu.Items.Add(rowsMenu);
         menu.Items.Add("ComfyUI を開く", null, (_, _) => OpenUrl(_settings.BaseUrl));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(BuildChoiceMenu("更新間隔", PollChoicesSec, () => _settings.PollIntervalMs / 1000.0, SetPollInterval));
@@ -110,7 +133,8 @@ internal sealed class TrayAppContext : ApplicationContext
             _settings.Save();
         };
         _overlay.UpdateView(null, null, null, _gpu.Read(), settings.TempWarnC,
-            settings.NotifyOnCoolDown ? settings.CoolDownTempC : null, false, DateTimeOffset.Now);
+            settings.NotifyOnCoolDown ? settings.CoolDownTempC : null, false, DateTimeOffset.Now,
+            _sys.Read(), settings.ShowCpu, settings.ShowMem);
         // 自動起動のときは前面に出さない（保存済みの OverlayVisible は変えないので、次に手動で起動すれば出る）
         if (settings.OverlayVisible && !launchedAtStartup)
         {
@@ -154,6 +178,7 @@ internal sealed class TrayAppContext : ApplicationContext
             }
 
             var gpu = _gpu.Read();
+            var sys = _sys.Read();
             var done = _tracker.Update(queue, DateTime.Now);
             var eta = _eta.Update(queue, _lastRun, DateTimeOffset.Now);
             if (!_cooldownResumeChecked && queue is not null && gpu is not null && _lastRun is not null)
@@ -184,9 +209,10 @@ internal sealed class TrayAppContext : ApplicationContext
                 _ = LoadPreviewAsync(run); // 待たない。ステータス表示の更新を画像の読み込みで遅らせない
             }
 
-            _overlay.UpdateView(queue, _lastRun, eta, gpu, _settings.TempWarnC, coolThresholdC, coolWaiting, DateTimeOffset.Now);
+            _overlay.UpdateView(queue, _lastRun, eta, gpu, _settings.TempWarnC, coolThresholdC, coolWaiting, DateTimeOffset.Now,
+                sys, _settings.ShowCpu, _settings.ShowMem);
             SetTrayIcon(queue);
-            _tray.Text = Truncate(BuildTooltip(queue, _lastRun, eta, gpu), 127);
+            _tray.Text = Truncate(BuildTooltip(queue, _lastRun, eta, gpu, sys, _settings.ShowCpu, _settings.ShowMem), 127);
 
             if (queue != _lastLoggedQueue)
             {
@@ -348,6 +374,24 @@ internal sealed class TrayAppContext : ApplicationContext
         _coolDownItem.ToolTipText = $"キュー完了後、GPU 温度が {_settings.CoolDownTempC}°C を下回ったら通知する。温度は settings.json の CoolDownTempC で変えられる";
     }
 
+    /// <summary>CPU（cpu = true）かメモリの行の表示を切り替えて保存し、すぐに描き直す。</summary>
+    private void ToggleSystemRow(bool cpu)
+    {
+        if (cpu)
+        {
+            _settings.ShowCpu = !_settings.ShowCpu;
+            _cpuItem.Checked = _settings.ShowCpu;
+        }
+        else
+        {
+            _settings.ShowMem = !_settings.ShowMem;
+            _memItem.Checked = _settings.ShowMem;
+        }
+
+        _settings.Save();
+        _ = PollAsync();
+    }
+
     private void ToggleCoolDownNotify()
     {
         _settings.NotifyOnCoolDown = !_settings.NotifyOnCoolDown;
@@ -401,6 +445,8 @@ internal sealed class TrayAppContext : ApplicationContext
             _overlayItem.Checked = _overlay.Visible;
         }
 
+        _cpuItem.Checked = _settings.ShowCpu; // 行の出し入れは最後の PollAsync で反映される
+        _memItem.Checked = _settings.ShowMem;
         _coolDownItem.Checked = _settings.NotifyOnCoolDown;
         UpdateCoolDownTooltip();
         if (!_settings.NotifyOnCoolDown)
@@ -438,7 +484,8 @@ internal sealed class TrayAppContext : ApplicationContext
         return changes.Count == 0 ? "変更なし" : string.Join(", ", changes);
     }
 
-    private static string BuildTooltip(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu)
+    private static string BuildTooltip(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu,
+        SystemSnapshot sys, bool showCpu, bool showMem)
     {
         string q = queue is int n ? $"Queue {n}" : "ComfyUI 未接続";
         if (eta is not null)
@@ -453,7 +500,20 @@ internal sealed class TrayAppContext : ApplicationContext
         string g = gpu is GpuSnapshot s
             ? $"GPU {s.UtilPercent}% {s.TempC}°C\nVRAM {Format.Gb(s.MemUsed)}/{Format.Gb(s.MemTotal)}GB ({s.MemPercent:0}%)"
             : "GPU N/A";
-        return $"{q}\nLast {Format.LastRun(last)}\n{g}";
+        // 127 文字で切り詰めるので、優先度の低い CPU とメモリは最後に置く
+        var extra = new List<string>(2);
+        if (showCpu && sys.CpuPercent is double cpu)
+        {
+            extra.Add($"CPU {cpu:0}%");
+        }
+
+        if (showMem && sys.MemTotal > 0)
+        {
+            extra.Add($"MEM {Format.Gb(sys.MemUsed)}/{Format.Gb(sys.MemTotal)}GB ({sys.MemPercent:0}%)");
+        }
+
+        string tail = extra.Count > 0 ? "\n" + string.Join("  ", extra) : "";
+        return $"{q}\nLast {Format.LastRun(last)}\n{g}{tail}";
     }
 
     private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
