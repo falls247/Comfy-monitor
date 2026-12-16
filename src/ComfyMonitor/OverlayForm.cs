@@ -35,6 +35,10 @@ internal sealed class OverlayForm : Form
     private readonly record struct Row(string Text, Color TextColor, string? BarKey, Color BarColor, bool GradientBar = false);
 
     private Row[] _rows = [];
+
+    // バーの色。ETA（青緑）・GPU（青）・VRAM（紫）と見分けられる色にする
+    private static readonly Color CpuBarColor = Color.FromArgb(160, 95, 25);  // 橙
+    private static readonly Color MemBarColor = Color.FromArgb(150, 50, 110); // 桃
     private int _tempBarMinC;
     private int _tempBarMaxC;
     private double _opacity; // 行部分の不透明度（MinOpacity〜1.0）。Alt+ホイールで変わる。プレビューは常に不透明
@@ -166,8 +170,10 @@ internal sealed class OverlayForm : Form
         _bars.SetTarget("cpu", (sys.CpuPercent ?? 0) / 100.0);
         if (visible.HasFlag(OverlayRows.Cpu))
         {
+            // クロックは使用率の後ろに出す（例：「CPU  :  12%  4.6 GHz」）。取れなければ使用率だけ
+            string clock = sys.CpuGhz is double ghz ? $"  {ghz:0.0} GHz" : "";
             rows.Add(sys.CpuPercent is double cpu
-                ? new Row($"CPU  : {cpu,3:0}%", Normal, "cpu", Color.FromArgb(30, 120, 90))
+                ? new Row($"CPU  : {cpu,3:0}%{clock}", Normal, "cpu", CpuBarColor)
                 : new Row("CPU  : --", Dim, null, default));
         }
 
@@ -179,7 +185,7 @@ internal sealed class OverlayForm : Form
                     $"MEM  : {Format.Gb(sys.MemUsed)} / {Format.Gb(sys.MemTotal)} GB ({sys.MemPercent:0}%)",
                     sys.MemPercent >= 90 ? Warn : Normal,
                     "mem",
-                    sys.MemPercent >= 90 ? Color.FromArgb(150, 90, 20) : Color.FromArgb(40, 105, 120))
+                    sys.MemPercent >= 90 ? Color.FromArgb(150, 90, 20) : MemBarColor)
                 : new Row("MEM  : N/A", Dim, null, default));
         }
 

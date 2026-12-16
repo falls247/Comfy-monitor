@@ -559,3 +559,22 @@ public class SystemMonitorTests
         Assert.True(OverlayRowSet.CanHide(OverlayRows.Temp, OverlayRows.Gpu)); // オフの行（オンに戻す操作）はいつでも選べる
     }
 }
+
+public class CpuClockTests
+{
+    [Fact]
+    public void EffectiveGhz_IsBaseClockTimesPerformance()
+    {
+        // i7-9700K：基本 3600MHz でターボ中は % Processor Performance が 100 を超える（実測 127.8%）
+        Assert.Equal(4.6008, SystemMonitor.EffectiveGhz(3600, 127.8)!.Value, 4);
+        Assert.Equal(1.8, SystemMonitor.EffectiveGhz(3600, 50)!.Value, 6);
+    }
+
+    [Fact]
+    public void EffectiveGhz_NullWhenCounterIsMissing()
+    {
+        Assert.Null(SystemMonitor.EffectiveGhz(0, 100));
+        Assert.Null(SystemMonitor.EffectiveGhz(3600, 0));
+        Assert.Null(SystemMonitor.EffectiveGhz(double.NaN, 100));
+    }
+}

@@ -508,7 +508,7 @@ internal sealed class TrayAppContext : ApplicationContext
         var extra = new List<string>(2);
         if (showCpu && sys.CpuPercent is double cpu)
         {
-            extra.Add($"CPU {cpu:0}%");
+            extra.Add(sys.CpuGhz is double ghz ? $"CPU {cpu:0}% {ghz:0.0}GHz" : $"CPU {cpu:0}%");
         }
 
         if (showMem && sys.MemTotal > 0)
@@ -631,6 +631,7 @@ internal sealed class TrayAppContext : ApplicationContext
         _tray.Dispose();
         _overlay.Close();
         _gpu.Dispose();
+        _sys.Dispose();
         _comfy.Dispose();
         _shutdown.Dispose();
         base.ExitThreadCore();
