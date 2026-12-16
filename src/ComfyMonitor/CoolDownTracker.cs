@@ -41,6 +41,31 @@ internal sealed class CoolDownTracker
         return null;
     }
 
+    /// <summary>
+    /// アプリを起動した直後に 1 回だけ呼ぶ。待機の状態はメモリにしか無いので、生成直後に再起動すると待機が消えてしまう。
+    /// キューが空・最後の実行が window 以内に終わっている・まだしきい値以上、のときは待機から始める。
+    /// </summary>
+    /// <returns>待機を始めたら true。</returns>
+    public bool ResumeAfterRestart(int? queue, DateTimeOffset? lastEndedAt, uint? tempC, int thresholdC,
+        DateTimeOffset now, TimeSpan window)
+    {
+        if (_waiting || queue != 0 || lastEndedAt is not DateTimeOffset ended || tempC is not uint t || t < thresholdC)
+        {
+            return false;
+        }
+
+        TimeSpan since = now - ended;
+        if (since < TimeSpan.Zero || since > window)
+        {
+            return false;
+        }
+
+        _waiting = true;
+        _drainedAt = now.LocalDateTime - since; // 「キュー完了から何分」を実際の終了時刻から数える
+        _tempAtDrain = null; // 完了した時点の温度は分からない
+        return true;
+    }
+
     /// <summary>通知を OFF にしたときなどに、待機をやめる。</summary>
     public void Cancel() => _waiting = false;
 }

@@ -24,5 +24,19 @@ internal static class Format
     public static string Eta(EtaInfo? eta) =>
         eta is null ? "--" : $"{Countdown(eta.Remaining)} ({eta.FinishAt.ToLocalTime():HH:mm:ss})";
 
+    /// <summary>経過時間用。秒は切り捨て。例：0:42、12:05、1:02:03</summary>
+    public static string Elapsed(TimeSpan t)
+    {
+        long sec = (long)Math.Floor(Math.Max(0, t.TotalSeconds));
+        return sec >= 3600 ? $"{sec / 3600}:{sec / 60 % 60:00}:{sec % 60:00}" : $"{sec / 60}:{sec % 60:00}";
+    }
+
+    /// <summary>
+    /// キューが空のときの ETA 欄。例：完了 +2:35 (21:45:12)。終了時刻はローカル時刻。
+    /// ComfyUI が別の PC で時計がずれていても、マイナスにはしない。
+    /// </summary>
+    public static string SinceFinished(DateTimeOffset endedAt, DateTimeOffset now) =>
+        $"完了 +{Elapsed(now - endedAt)} ({endedAt.ToLocalTime():HH:mm:ss})";
+
     public static string Gb(ulong bytes) => (bytes / 1024.0 / 1024 / 1024).ToString("0.0");
 }

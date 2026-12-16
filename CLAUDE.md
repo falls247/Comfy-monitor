@@ -45,6 +45,7 @@ HistoryParser・QueueTracker・EtaEstimator・BarAnimator・PreviewPlaylist（�
 - プレビュー画像は、ユーザーがすぐ削除することを前提にしている。ファイルはロックしない。切り替える前に `HEAD /view` で存在を確かめ、404 なら外す。応答が無い・通信に失敗した（null）ときは外さない。
 - 冷却完了の通知（`CoolDownTracker`）は、完了の通知と同じポーリングで起きたら 1 回にまとめる（続けて出すと、後の通知で前の通知が消える）。
 - 自動起動は、HKCU の Run キーに `"<exe>" --startup` を登録する。`--startup` 付きのときはオーバーレイを出さない。
+- settings.json は `SettingsWatcher` で監視していて、外部で編集すると `ApplySettings` ですぐに反映する。アプリ自身の保存は `AppSettings.LastWrittenJson` と比べて無視する。状態を持つ設定項目（タイマー・表示・接続先）を足したら、`ApplySettings` にも反映処理を足す。
 - 設定は `%APPDATA%\ComfyMonitor\settings.json`、ログは `%APPDATA%\ComfyMonitor\monitor.log`。通知の不具合は、まずログの `queue 1 -> 0` と `notify:` を確かめる。
 
 ## 文書の更新

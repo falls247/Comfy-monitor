@@ -34,27 +34,71 @@ internal sealed class AppSettings
 
     private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
+    /// <summary>このアプリが最後に書き込んだ内容。ファイル監視で、自分の保存による変更を無視するのに使う。</summary>
+    public static string? LastWrittenJson { get; private set; }
+
+    /// <summary>JSON を読んで範囲を補正する。壊れた JSON（メモ帳で編集中など）なら null。</summary>
+    public static AppSettings? Parse(string json)
+    {
+        try
+        {
+            var s = JsonSerializer.Deserialize<AppSettings>(json, JsonOptions);
+            s?.Normalize();
+            return s;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private void Normalize()
+    {
+        Host = string.IsNullOrWhiteSpace(Host) ? "127.0.0.1" : Host.Trim();
+        Port = Port is > 0 and <= 65535 ? Port : 8188;
+        PollIntervalMs = Math.Clamp(PollIntervalMs, 250, 60_000);
+        GpuIndex = Math.Max(0, GpuIndex);
+        OverlayOpacity = OverlayForm.ClampOpacity(OverlayOpacity);
+        OverlayScale = OverlayForm.ClampScale(OverlayScale);
+        if (TempBarMaxC <= TempBarMinC)
+        {
+            (TempBarMinC, TempBarMaxC) = (30, 80);
+        }
+
+        PreviewIntervalSec = double.IsFinite(PreviewIntervalSec) ? Math.Clamp(PreviewIntervalSec, 0.5, 3600) : 3.0;
+        PreviewMaxImages = Math.Clamp(PreviewMaxImages, 1, 256);
+    }
+
+    /// <summary>
+    /// 全項目を other の値で上書きする。インスタンスを差し替えないのは、各所が同じ AppSettings を参照しているため。
+    /// 項目を足しても漏れないよう、書き込みできる公開プロパティをすべて写す。
+    /// </summary>
+    public void CopyFrom(AppSettings other)
+    {
+        foreach (var prop in typeof(AppSettings).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance))
+        {
+            if (prop.CanRead && prop.CanWrite)
+            {
+                prop.SetValue(this, prop.GetValue(other));
+            }
+        }
+    }
+
+    public AppSettings Clone()
+    {
+        var c = new AppSettings();
+        c.CopyFrom(this);
+        return c;
+    }
+
     public static AppSettings Load()
     {
         try
         {
-            if (File.Exists(FilePath))
+            if (File.Exists(FilePath) && Parse(File.ReadAllText(FilePath)) is { } s)
             {
-                var s = JsonSerializer.Deserialize<AppSettings>(File.ReadAllText(FilePath), JsonOptions);
-                if (s != null)
-                {
-                    s.PollIntervalMs = Math.Clamp(s.PollIntervalMs, 250, 60_000);
-                    s.OverlayOpacity = OverlayForm.ClampOpacity(s.OverlayOpacity);
-                    s.OverlayScale = OverlayForm.ClampScale(s.OverlayScale);
-                    if (s.TempBarMaxC <= s.TempBarMinC)
-                    {
-                        (s.TempBarMinC, s.TempBarMaxC) = (30, 80);
-                    }
-                    s.PreviewIntervalSec = double.IsFinite(s.PreviewIntervalSec) ? Math.Clamp(s.PreviewIntervalSec, 0.5, 3600) : 3.0;
-                    s.PreviewMaxImages = Math.Clamp(s.PreviewMaxImages, 1, 256);
-                    s.Save(); // 版が上がって増えた項目も書き出し、ユーザーが編集できるようにする
-                    return s;
-                }
+                s.Save(); // 版が上がって増えた項目も書き出し、ユーザーが編集できるようにする
+                return s;
             }
         }
         catch (Exception)
@@ -72,7 +116,9 @@ internal sealed class AppSettings
         try
         {
             System.IO.Directory.CreateDirectory(Directory);
-            File.WriteAllText(FilePath, JsonSerializer.Serialize(this, JsonOptions));
+            string json = JsonSerializer.Serialize(this, JsonOptions);
+            LastWrittenJson = json; // 書き込みより先に記録する（監視側が先に読むことがあるため）
+            File.WriteAllText(FilePath, json);
         }
         catch (Exception)
         {
