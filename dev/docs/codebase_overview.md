@@ -45,6 +45,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `HistoryParser.cs` | history の `status.messages` のタイムスタンプ差から処理時間を出す |
 | `QueueTracker.cs` | キュー数が「>0 → 0」に変わったことを検知し、件数と経過時間をまとめる |
 | `NvmlGpuMonitor.cs` | NVML（NVIDIA Management Library）で GPU 使用率、VRAM、温度を取る |
+| `SettingsWatcher.cs` | settings.json の変更を監視し、外部で編集した内容を UI スレッドで `TrayAppContext.ApplySettings` に渡す |
 | `AppLog.cs` | `%APPDATA%\ComfyMonitor\monitor.log` に、キュー数の変化・通知・例外を追記する（1MB で 1 世代だけ回す） |
 | `Format.cs` | 表示用の文字列を整形する（オーバーレイ、ツールチップ、通知で共用） |
 | `tests/ComfyMonitor.Tests/` | xUnit のテスト |
@@ -76,7 +77,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | プレビューの対象画像を変える | `HistoryParser.ParseImages` | `PreviewTests` を直す |
 | 透過度の刻みや範囲を変える | `OverlayForm.NextOpacity` / `ClampOpacity` / `MinOpacity` | `OverlayOpacityTests` を直す |
 | 拡大率の刻みや範囲を変える | `OverlayForm.NextScale` / `MinScale` / `MaxScale` | `OverlayScaleTests` を直す |
-| 設定項目を足す | `AppSettings`（範囲の補正は `Load`）→ 使う場所 | 既存の settings.json にキーが無い場合は既定値になる |
+| 設定項目を足す | `AppSettings`（範囲の補正は `Normalize`）→ 使う場所 → 状態を持つもの（タイマー・表示・接続）なら `TrayAppContext.ApplySettings` にも反映処理を足す | 既存の settings.json にキーが無い場合は既定値になる。`CopyFrom` はリフレクションで全項目を写すので、写す処理を足す必要はない |
 | 通知の条件を変える | `QueueTracker.Update` | `QueueTrackerTests` を直す |
 | 複数 GPU に対応する | `NvmlGpuMonitor` で `nvmlDeviceGetCount` を使い、snapshot を配列にする | 今はオーバーレイが 4 行固定 |
 | ComfyUI の API が変わった | `ComfyClient` / `HistoryParser` | 実際の応答を `HistoryParserTests` に追加する |
@@ -93,6 +94,9 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `CoolDownTrackerTests` | 完了後にしきい値を下回ったら 1 回だけ出す（しきい値ちょうどでは出ない）。冷える前に再投入したら取り消す。完了時点で冷えていればすぐ出す。未接続でも待ち続ける |
 | `BarAnimatorTests` | τ（時定数）経過で約 63% 進み、目標値に吸着して止まる。時定数は更新間隔の 3 割（80〜1500ms） |
 | `OverlayOpacityTests` | Alt+ホイール 1 ノッチで 5% ずつ変え、0.2〜1.0 に収める |
+| `SettingsReloadTests` | 範囲の補正、書かれていない項目は既定値、壊れた JSON は null、`CopyFrom` が全項目を写す |
+| `CoolDownResumeTests` | 起動時の冷却待ちの引き継ぎ（最近終わっていて、まだ熱いときだけ）。`DescribeChanges` の書式 |
+| `SinceFinishedTests` | キューが空のときの ETA 欄（完了 +経過時間（終了時刻））。時計がずれていてもマイナスにしない |
 | `OverlayScaleTests` | Ctrl+ホイール 1 ノッチで 10% ずつ拡大縮小し、0.6〜3.0 倍の範囲に収める |
 | `PreviewPlaylistTests` | 削除された画像を外すとき、表示中の位置を保ち、外した画像を破棄する。最後の 1 枚まで外しても落ちない |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
@@ -104,6 +108,11 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - 生成中（特に最後の画像保存）は ComfyUI の応答が遅れ、ポーリングが一時的にタイムアウトする。`QueueTracker` は `ResetAfter`（15 秒）未満の途切れでは状態を保つ。以前はタイムアウト 1 回でリセットしていたため、完了通知を取りこぼしていた。HTTP のタイムアウトも 2 秒から 5 秒に延ばした。`EtaEstimator` も、途切れたときに状態を消さない。
 - 冷却完了の通知：完了した時点ですでに冷えていれば、完了の通知に 1 行足して 1 回で出す（続けて出すと、後の通知で前の通知が消えるため）。冷える前にキューが >0 に戻ったら取り消す。GPU の値が取れない間は待ち続ける。
 - `AppSettings.Load` は読み込んだ後に保存し直す。版が上がって増えた設定項目も settings.json に書き出される。
+- settings.json を外部で編集すると、`SettingsWatcher` が約 0.3 秒待ってから読み直し、`ApplySettings` で反映する。アプリ自身の保存は `AppSettings.LastWrittenJson` と同じ内容なので無視する（無視しないと、保存→再読み込みを繰り返す）。壊れた JSON のときは、今の設定のまま動く。`ApplySettings` は保存しない。Host/Port を変えたら `ComfyClient` を作り直し、古いほうは 15 秒後に破棄する。GpuIndex を変えたら `NvmlGpuMonitor` を作り直す。
+- キューが空のとき、ETA 欄には最後のプロンプトが終わってからの経過時間を出す（`Format.SinceFinished`）。終了時刻には history の `EndedAt` を使うので、アプリを再起動しても正しい値になる。
+- 冷却待ちの状態はメモリにしか無い。そのため、起動して最初のポーリングで `CoolDownTracker.ResumeAfterRestart` を 1 回だけ呼ぶ。キューが空・最後の生成が 30 分（`CoolDownResumeWindow`）以内に終わっている・まだしきい値以上、のときは冷却待ちから始める。
+- 通知する温度は、Temp の行に常に `通知 <40°C` と出す（待っている間は `冷却待ち <40°C`）。トレイメニューの項目名にも出す。以前は待っている間しか出さなかったので、settings.json を変えても反映されたように見えなかった。
+- `ApplySettings` は、変わった項目を `settings reloaded: CoolDownTempC 42 -> 40` の形でログに書く（`DescribeChanges`）。冷却待ちの開始と終了もログに書く。
 - 通知が来ないときは、まず `monitor.log` に `queue 1 -> 0` と `notify:` が出ているかを見る。出ているのに表示されない場合は、Windows 側（応答不可モード、通知設定）を疑う。
 - VRAM は `nvmlDeviceGetMemoryInfo_v2` で取っている（nvidia-smi と同じく予約領域を除く）。v1 だと約 300MB 多く出る。v2 が使えないときだけ v1 にフォールバックする。
 - `/history?max_items=1` は最新の 1 件を返す（ComfyUI の `get_history` は `offset<0` のとき末尾から数える）。WebUI で履歴を消すと Last は「--」になる。
@@ -116,14 +125,14 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - ETA は「直近の成功した 1 件の時間 × 残り件数」から、実行中の 1 件の経過時間を引いて求める。ワークフローや解像度が 1 件ごとに違うキューでは外れる。実行中の 1 件が推定時間を超えたら、その 1 件の残りは 0 とみなす。ETA の行のバーは、実行中の 1 件の推定進み具合を表す。
 - history の outputs には、ワークフロー途中の PreviewImage が出す `type=temp` の画像も入る。プレビューは `output` だけを使い、`output` が無いときだけ `temp` を使う。
 - オーバーレイは `Form.Opacity` を使わず、レイヤードウィンドウにしている。行は `OverlayOpacity` の半透明、プレビュー枠は不透明。`OnPaint` は空で、すべて `Render()` が 32bit ARGB のビットマップに描いて `LayeredWindow.Update` で出す。行の塗りは `SourceCopy` で行う（重ね塗りでα値が濃くならないように）。プレビュー枠は `_previewLayer` にキャッシュし、画像・枚数・サイズが変わったとき（`_previewDirty`）だけ描き直す。非表示の間は `Render()` が何もしないので、表示した時（`OnVisibleChanged`）に描く。
-- 更新間隔とプレビューの切替間隔はトレイメニューから変えられ、すぐに反映されて保存される。それ以外の settings.json の変更は、再起動後に反映される。拡大率は settings.json の `OverlayScale` に保存する。
+- 更新間隔とプレビューの切替間隔はトレイメニューから変えられ、すぐに反映されて保存される。settings.json を直接編集した場合も、保存するとすぐに反映される。拡大率は settings.json の `OverlayScale` に保存する。
 - 自動起動は、HKCU の Run キーに `"<exe>" --startup` を登録する。`--startup` 付きで起動したときはオーバーレイを出さない（保存済みの `OverlayVisible` は変えない）。古い版で登録した引数なしの値は、起動時に `RefreshIfEnabled` が書き直す。exe を移動したら登録し直す（メニューの項目をいったんオフにしてからオンにする）。
 - プレビュー画像は、ユーザーがすぐ削除することを前提にしている。縮小してメモリに持つのでファイルはロックしない。削除した画像は、遅くとも次の切り替えのとき（`PreviewIntervalSec` 以内）にスライドから外れる。ComfyUI に接続できないときは `ImageExistsAsync` が null を返し、画像は外さない（再起動しただけでプレビューが空にならないように）。
 
 ## 9. 調べ方
 - API を直接見る：`curl http://127.0.0.1:8188/prompt`、`curl "http://127.0.0.1:8188/history?max_items=1"`
 - GPU の値を突き合わせる：`nvidia-smi --query-gpu=utilization.gpu,memory.used,temperature.gpu --format=csv`
-- 設定：`%APPDATA%\ComfyMonitor\settings.json`（トレイメニューから開ける。変更は再起動後に反映される）
+- 設定：`%APPDATA%\ComfyMonitor\settings.json`（トレイメニューから開ける。保存するとすぐに反映される。`monitor.log` に `settings reloaded` と記録される）
 - 自動起動：`reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ComfyMonitor`
 
 ## 10. 更新ルール

@@ -409,3 +409,99 @@ public class OverlayOpacityTests
         Assert.Equal(expected, OverlayForm.NextOpacity(current, delta), 2);
     }
 }
+
+public class SettingsReloadTests
+{
+    [Fact]
+    public void Parse_NormalizesValues_AndKeepsDefaultsForMissingKeys()
+    {
+        var s = AppSettings.Parse("""{ "CoolDownTempC": 45, "PollIntervalMs": 10, "OverlayOpacity": 5, "TempBarMinC": 90, "TempBarMaxC": 50 }""")!;
+
+        Assert.Equal(45, s.CoolDownTempC);
+        Assert.Equal(250, s.PollIntervalMs);           // 下限に補正
+        Assert.Equal(1.0, s.OverlayOpacity);           // 上限に補正
+        Assert.Equal((30, 80), (s.TempBarMinC, s.TempBarMaxC)); // 逆転していたら既定に戻す
+        Assert.True(s.NotifyOnCoolDown);               // 書かれていない項目は既定値
+    }
+
+    [Theory]
+    [InlineData("""{ "CoolDownTempC": 45, """)]  // メモ帳で編集途中・保存途中
+    [InlineData("""{ "CoolDownTempC": "abc" }""")]
+    public void Parse_BrokenJson_ReturnsNull(string json)
+    {
+        Assert.Null(AppSettings.Parse(json));
+    }
+
+    [Fact]
+    public void CopyFrom_CopiesEveryWritableProperty()
+    {
+        var target = new AppSettings();
+        var source = AppSettings.Parse("""
+            { "Host": "192.168.0.5", "Port": 8189, "CoolDownTempC": 40, "NotifyOnCoolDown": false,
+              "PreviewIntervalSec": 7, "OverlayX": 10, "OverlayY": 20, "GpuIndex": 1 }
+            """)!;
+
+        target.CopyFrom(source);
+
+        foreach (var p in typeof(AppSettings).GetProperties().Where(p => p.CanWrite))
+        {
+            Assert.Equal(p.GetValue(source), p.GetValue(target));
+        }
+
+        Assert.Equal("http://192.168.0.5:8189", target.BaseUrl);
+    }
+}
+
+public class SinceFinishedTests
+{
+    [Fact]
+    public void SinceFinished_ShowsElapsedAndFinishTime()
+    {
+        var ended = new DateTimeOffset(2026, 12, 16, 21, 45, 12, TimeSpan.FromHours(9));
+
+        Assert.Equal($"完了 +2:35 ({ended.ToLocalTime():HH:mm:ss})", Format.SinceFinished(ended, ended.AddSeconds(155.9)));
+        Assert.StartsWith("完了 +1:02:03 ", Format.SinceFinished(ended, ended.AddSeconds(3723)));
+        Assert.StartsWith("完了 +0:00 ", Format.SinceFinished(ended, ended.AddSeconds(-5))); // 時計のずれでもマイナスにしない
+    }
+}
+
+public class CoolDownResumeTests
+{
+    private static readonly DateTimeOffset Now = new(2026, 12, 16, 22, 30, 0, TimeSpan.FromHours(9));
+    private static readonly TimeSpan Window = TimeSpan.FromMinutes(30);
+
+    [Fact]
+    public void Resume_WhenRecentlyFinishedAndStillHot_ThenFiresWhenCooled()
+    {
+        var c = new CoolDownTracker();
+
+        Assert.True(c.ResumeAfterRestart(0, Now.AddMinutes(-5), 55, 40, Now, Window));
+        Assert.True(c.IsWaiting);
+        var ready = c.Update(null, 0, 39, 40, Now.LocalDateTime.AddMinutes(2));
+
+        Assert.NotNull(ready);
+        Assert.Equal(TimeSpan.FromMinutes(7), ready!.WaitedSinceDrain); // 実際の終了時刻から数える
+    }
+
+    [Theory]
+    [InlineData(2, -5, 55u)]    // まだキューがある（通常の流れで扱う）
+    [InlineData(0, -45, 55u)]   // 生成が終わってから時間が経ちすぎている
+    [InlineData(0, -5, 38u)]    // もう冷えている
+    public void Resume_Skipped(int queue, int endedMinutesAgo, uint temp)
+    {
+        var c = new CoolDownTracker();
+        Assert.False(c.ResumeAfterRestart(queue, Now.AddMinutes(endedMinutesAgo), temp, 40, Now, Window));
+        Assert.False(c.IsWaiting);
+    }
+
+    [Fact]
+    public void DescribeChanges_ListsChangedKeys()
+    {
+        var before = new AppSettings();
+        var after = before.Clone();
+        after.CoolDownTempC = 40;
+
+        Assert.Equal("CoolDownTempC 42 -> 40", TrayAppContext.DescribeChanges(before, after));
+        Assert.Equal("変更なし", TrayAppContext.DescribeChanges(before, before.Clone()));
+    }
+}

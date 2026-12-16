@@ -35,8 +35,8 @@ internal sealed class OverlayForm : Form
     private readonly record struct Row(string Text, Color TextColor, string? BarKey, Color BarColor, bool GradientBar = false);
 
     private Row[] _rows = [];
-    private readonly int _tempBarMinC;
-    private readonly int _tempBarMaxC;
+    private int _tempBarMinC;
+    private int _tempBarMaxC;
     private double _opacity; // 行部分の不透明度（MinOpacity〜1.0）。Alt+ホイールで変わる。プレビューは常に不透明
     private byte RowAlpha => (byte)Math.Round(_opacity * 255);
     internal const double MinOpacity = 0.2;
@@ -82,7 +82,7 @@ internal sealed class OverlayForm : Form
         _slideTimer.Tick += async (_, _) => await AdvanceSlideAsync();
         _bars.TimeConstantMs = BarAnimator.TimeConstantFor(settings.PollIntervalMs);
         _animTimer.Tick += (_, _) => AnimateBars();
-        UpdateView(null, null, null, null, settings.TempWarnC, null);
+        UpdateView(null, null, null, null, settings.TempWarnC, null, false, DateTimeOffset.Now);
         Location = InitialLocation(settings, Size);
         KeepOnScreen(); // 保存位置のままだとプレビュー分の高さで画面外にはみ出すことがある
     }
@@ -118,8 +118,11 @@ internal sealed class OverlayForm : Form
     // 表示したときにフォーカスは奪わない（クリックしたときだけ前面化）
     protected override bool ShowWithoutActivation => true;
 
-    /// <param name="coolWaitC">キュー完了後に GPU の冷却を待っている間は、そのしきい値（°C）。待っていなければ null。</param>
-    public void UpdateView(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu, int tempWarnC, int? coolWaitC)
+    /// <param name="coolThresholdC">冷却完了の通知が ON なら、そのしきい値（°C）。OFF なら null。</param>
+    /// <param name="coolWaiting">キュー完了後、冷却を待っている最中なら true。</param>
+    /// <param name="now">キューが空のときに「完了から何分経ったか」を出すための現在時刻。</param>
+    public void UpdateView(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu, int tempWarnC, int? coolThresholdC,
+        bool coolWaiting, DateTimeOffset now)
     {
         var rows = new List<Row>(6);
 
@@ -131,9 +134,19 @@ internal sealed class OverlayForm : Form
 
         // ETA の行のバーは、実行中の 1 件の推定進み具合。キューが空なら 0 に戻す
         _bars.SetTarget("eta", eta?.CurrentProgress ?? 0);
-        rows.Add(eta is null
-            ? new Row("ETA  : --", Dim, null, default)
-            : new Row($"ETA  : {Format.Eta(eta)}", Color.LightSkyBlue, "eta", Color.FromArgb(25, 95, 120)));
+        if (eta is not null)
+        {
+            rows.Add(new Row($"ETA  : {Format.Eta(eta)}", Color.LightSkyBlue, "eta", Color.FromArgb(25, 95, 120)));
+        }
+        else if (queue == 0 && last?.EndedAt is DateTimeOffset ended)
+        {
+            // キューが空なら、最後のプロンプトが終わってからの経過時間を出す（GPU を休ませた時間の目安）
+            rows.Add(new Row($"ETA  : {Format.SinceFinished(ended, now)}", Normal, null, default));
+        }
+        else
+        {
+            rows.Add(new Row("ETA  : --", Dim, null, default));
+        }
 
         if (gpu is GpuSnapshot g)
         {
@@ -147,7 +160,8 @@ internal sealed class OverlayForm : Form
                 "vram",
                 g.MemPercent >= 95 ? Color.FromArgb(150, 90, 20) : Color.FromArgb(90, 60, 150)));
             Color tc = TempColor(g.TempC, tempWarnC);
-            string cooling = coolWaitC is int c ? $"  冷却待ち <{c}°C" : "";
+            // 通知する温度は常に出す（設定を変えたことが画面で分かるように）。待っている間は「冷却待ち」にする
+            string cooling = coolThresholdC is int c ? (coolWaiting ? $"  冷却待ち <{c}°C" : $"  通知 <{c}°C") : "";
             rows.Add(new Row($"Temp : {g.TempC,3}°C{cooling}", tc, "temp", default, GradientBar: true));
         }
         else
@@ -183,6 +197,34 @@ internal sealed class OverlayForm : Form
             _animTimer.Stop();
         }
 
+        Render();
+    }
+
+    // ---- 設定の反映（settings.json を外部で編集したとき） ----
+
+    public void SetOpacity(double opacity)
+    {
+        _opacity = ClampOpacity(opacity);
+        Render();
+    }
+
+    public void SetScale(double scale) => ApplyScale(ClampScale(scale), raiseEvent: false);
+
+    public void SetTempBarRange(int minC, int maxC)
+    {
+        _tempBarMinC = minC;
+        _tempBarMaxC = maxC; // バーの長さは次の UpdateView で目標値が変わり、滑らかに追従する
+    }
+
+    public void MoveTo(Point location)
+    {
+        if (Location == location)
+        {
+            return;
+        }
+
+        Location = location;
+        KeepOnScreen();
         Render();
     }
 
@@ -531,7 +573,11 @@ internal sealed class OverlayForm : Form
             return;
         }
 
-        double next = NextScale(_scale, e.Delta);
+        ApplyScale(NextScale(_scale, e.Delta), raiseEvent: true);
+    }
+
+    private void ApplyScale(double next, bool raiseEvent)
+    {
         if (next == _scale)
         {
             return;
@@ -545,7 +591,10 @@ internal sealed class OverlayForm : Form
         ApplyLayout();
         KeepOnScreen();
         Render();
-        ScaleCommitted?.Invoke(this, _scale);
+        if (raiseEvent)
+        {
+            ScaleCommitted?.Invoke(this, _scale);
+        }
     }
 
     /// <summary>拡大で画面外にはみ出したら、作業領域の中へ押し戻す。</summary>

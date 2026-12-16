@@ -10,8 +10,10 @@ namespace ComfyMonitor;
 internal sealed class TrayAppContext : ApplicationContext
 {
     private readonly AppSettings _settings;
-    private readonly ComfyClient _comfy;
-    private readonly NvmlGpuMonitor _gpu;
+    private ComfyClient _comfy;      // settings.json で Host/Port が変わったら作り直す
+    private NvmlGpuMonitor _gpu;     // GpuIndex が変わったら作り直す
+    private readonly SettingsWatcher _settingsWatcher;
+    private readonly ToolStripMenuItem _coolDownItem;
     private readonly QueueTracker _tracker = new();
     private readonly EtaEstimator _eta = new();
     private readonly CoolDownTracker _cool = new();
@@ -23,6 +25,11 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly System.Windows.Forms.Timer _timer;
 
     private bool _polling;
+    private bool _loggedCoolWaiting;
+    private bool _cooldownResumeChecked;
+
+    // 起動時に冷却待ちを引き継ぐのは、最後の生成がこの時間内に終わっている場合だけ（ゲームなど別の負荷で熱いときに誤通知しない）
+    private static readonly TimeSpan CoolDownResumeWindow = TimeSpan.FromMinutes(30);
     private int? _lastLoggedQueue = -1; // 起動して最初の値も記録するため、あり得ない値で始める
     private bool _previewLoading;
     private string? _previewPromptId; // プレビューに読み込み済み（または読み込み中）のプロンプト
@@ -58,11 +65,12 @@ internal sealed class TrayAppContext : ApplicationContext
         menu.Items.Add(BuildChoiceMenu("更新間隔", PollChoicesSec, () => _settings.PollIntervalMs / 1000.0, SetPollInterval));
         menu.Items.Add(BuildChoiceMenu("プレビュー切替間隔", SlideChoicesSec, () => _settings.PreviewIntervalSec, SetSlideInterval));
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add(new ToolStripMenuItem("GPU 冷却完了を通知", null, (s, _) => ToggleCoolDownNotify((ToolStripMenuItem)s!))
+        _coolDownItem = new ToolStripMenuItem("GPU 冷却完了を通知", null, (_, _) => ToggleCoolDownNotify())
         {
             Checked = settings.NotifyOnCoolDown,
-            ToolTipText = $"キュー完了後、GPU 温度が {settings.CoolDownTempC}°C を下回ったら通知する",
-        });
+        };
+        UpdateCoolDownTooltip();
+        menu.Items.Add(_coolDownItem);
         menu.Items.Add(_startupItem);
         menu.Items.Add("設定ファイルを開く", null, (_, _) => OpenUrl(AppSettings.FilePath));
         menu.Items.Add(new ToolStripSeparator());
@@ -101,7 +109,8 @@ internal sealed class TrayAppContext : ApplicationContext
             _settings.OverlayScale = s;
             _settings.Save();
         };
-        _overlay.UpdateView(null, null, null, _gpu.Read(), settings.TempWarnC, null);
+        _overlay.UpdateView(null, null, null, _gpu.Read(), settings.TempWarnC,
+            settings.NotifyOnCoolDown ? settings.CoolDownTempC : null, false, DateTimeOffset.Now);
         // 自動起動のときは前面に出さない（保存済みの OverlayVisible は変えないので、次に手動で起動すれば出る）
         if (settings.OverlayVisible && !launchedAtStartup)
         {
@@ -109,6 +118,10 @@ internal sealed class TrayAppContext : ApplicationContext
         }
 
         _overlayItem.Checked = _overlay.Visible;
+
+        // メモ帳などで settings.json を保存したら、再起動しなくてもすぐに反映する
+        _settingsWatcher = new SettingsWatcher();
+        _settingsWatcher.Reloaded += (_, next) => ApplySettings(next);
 
         _timer = new System.Windows.Forms.Timer { Interval = settings.PollIntervalMs };
         _timer.Tick += async (_, _) => await PollAsync();
@@ -143,17 +156,35 @@ internal sealed class TrayAppContext : ApplicationContext
             var gpu = _gpu.Read();
             var done = _tracker.Update(queue, DateTime.Now);
             var eta = _eta.Update(queue, _lastRun, DateTimeOffset.Now);
+            if (!_cooldownResumeChecked && queue is not null && gpu is not null && _lastRun is not null)
+            {
+                _cooldownResumeChecked = true;
+                if (_settings.NotifyOnCoolDown && _cool.ResumeAfterRestart(queue, _lastRun.EndedAt, gpu.Value.TempC,
+                        _settings.CoolDownTempC, DateTimeOffset.Now, CoolDownResumeWindow))
+                {
+                    AppLog.Write("cooldown: 起動前に終わったキューの冷却待ちを引き継いだ");
+                }
+            }
+
             var cooled = _settings.NotifyOnCoolDown
                 ? _cool.Update(done, queue, gpu?.TempC, _settings.CoolDownTempC, DateTime.Now)
                 : null;
-            int? coolWaitC = _settings.NotifyOnCoolDown && _cool.IsWaiting ? _settings.CoolDownTempC : null;
+            int? coolThresholdC = _settings.NotifyOnCoolDown ? _settings.CoolDownTempC : null;
+            bool coolWaiting = _settings.NotifyOnCoolDown && _cool.IsWaiting;
+            if (coolWaiting != _loggedCoolWaiting)
+            {
+                AppLog.Write(coolWaiting
+                    ? $"cooldown wait start: {gpu?.TempC.ToString() ?? "?"}°C, {_settings.CoolDownTempC}°C 未満で通知"
+                    : "cooldown wait end");
+                _loggedCoolWaiting = coolWaiting;
+            }
 
             if (_settings.PreviewEnabled && !_previewLoading && _lastRun is { } run && run.PromptId != _previewPromptId)
             {
                 _ = LoadPreviewAsync(run); // 待たない。ステータス表示の更新を画像の読み込みで遅らせない
             }
 
-            _overlay.UpdateView(queue, _lastRun, eta, gpu, _settings.TempWarnC, coolWaitC);
+            _overlay.UpdateView(queue, _lastRun, eta, gpu, _settings.TempWarnC, coolThresholdC, coolWaiting, DateTimeOffset.Now);
             SetTrayIcon(queue);
             _tray.Text = Truncate(BuildTooltip(queue, _lastRun, eta, gpu), 127);
 
@@ -289,7 +320,11 @@ internal sealed class TrayAppContext : ApplicationContext
         {
             AppLog.Write($"notify: {done!.PromptCount} 件 / {Format.Duration(done.Elapsed)}");
             string text = $"{done.PromptCount} 件 / 合計 {Format.Duration(done.Elapsed)} / 最後 {Format.LastRun(_lastRun)}";
-            if (cooled is not null)
+            if (cooled is null && _settings.NotifyOnCoolDown && _cool.IsWaiting)
+            {
+                text += $"\nGPU が {_settings.CoolDownTempC}°C を下回ったら、もう一度通知する";
+            }
+            else if (cooled is not null)
             {
                 text += $"\nGPU {cooled.TempC}°C：冷えているので、次のキューを入れられる";
             }
@@ -306,15 +341,101 @@ internal sealed class TrayAppContext : ApplicationContext
         }
     }
 
-    private void ToggleCoolDownNotify(ToolStripMenuItem item)
+    // 何度で通知するかが分かるよう、項目名にも温度を出す
+    private void UpdateCoolDownTooltip()
+    {
+        _coolDownItem.Text = $"GPU 冷却完了を通知（{_settings.CoolDownTempC}°C 未満）";
+        _coolDownItem.ToolTipText = $"キュー完了後、GPU 温度が {_settings.CoolDownTempC}°C を下回ったら通知する。温度は settings.json の CoolDownTempC で変えられる";
+    }
+
+    private void ToggleCoolDownNotify()
     {
         _settings.NotifyOnCoolDown = !_settings.NotifyOnCoolDown;
         _settings.Save();
-        item.Checked = _settings.NotifyOnCoolDown;
+        _coolDownItem.Checked = _settings.NotifyOnCoolDown;
         if (!_settings.NotifyOnCoolDown)
         {
             _cool.Cancel();
         }
+    }
+
+    /// <summary>
+    /// 外部で編集された settings.json を反映する。値を写すだけで済む項目（しきい値・通知の ON/OFF など）は
+    /// 次のポーリングから効く。タイマー・表示・接続先のように状態を持つものは、ここで作り直す・設定し直す。
+    /// ここでは保存しない（ユーザーが書いた内容を上書きしないため）。
+    /// </summary>
+    private void ApplySettings(AppSettings next)
+    {
+        var old = _settings.Clone();
+        _settings.CopyFrom(next);
+
+        _timer.Interval = _settings.PollIntervalMs;
+        _overlay.SetPollInterval(_settings.PollIntervalMs);
+        _overlay.SetSlideInterval(_settings.PreviewIntervalSec);
+        _overlay.SetOpacity(_settings.OverlayOpacity);
+        _overlay.SetScale(_settings.OverlayScale);
+        _overlay.SetTempBarRange(_settings.TempBarMinC, _settings.TempBarMaxC);
+        if (_settings.OverlayX is int x && _settings.OverlayY is int y)
+        {
+            _overlay.MoveTo(new Point(x, y));
+        }
+
+        if (old.PreviewEnabled != _settings.PreviewEnabled)
+        {
+            _previewItem.Checked = _settings.PreviewEnabled;
+            _previewPromptId = null;
+            _overlay.SetPreviewEnabled(_settings.PreviewEnabled);
+        }
+
+        if (old.OverlayVisible != _settings.OverlayVisible && _overlay.Visible != _settings.OverlayVisible)
+        {
+            if (_settings.OverlayVisible)
+            {
+                _overlay.Show();
+            }
+            else
+            {
+                _overlay.Hide();
+            }
+
+            _overlayItem.Checked = _overlay.Visible;
+        }
+
+        _coolDownItem.Checked = _settings.NotifyOnCoolDown;
+        UpdateCoolDownTooltip();
+        if (!_settings.NotifyOnCoolDown)
+        {
+            _cool.Cancel();
+        }
+
+        if (old.BaseUrl != _settings.BaseUrl)
+        {
+            var oldClient = _comfy;
+            _comfy = new ComfyClient(_settings.BaseUrl);
+            _previewPromptId = null;
+            // 実行中の要求が終わるのを待ってから破棄する（すぐ破棄すると ObjectDisposedException になる）
+            _ = Task.Delay(TimeSpan.FromSeconds(15)).ContinueWith(_ => oldClient.Dispose(), TaskScheduler.Default);
+        }
+
+        if (old.GpuIndex != _settings.GpuIndex)
+        {
+            var oldGpu = _gpu;
+            _gpu = new NvmlGpuMonitor(_settings.GpuIndex);
+            oldGpu.Dispose(); // NVML の呼び出しは UI スレッドだけなので、すぐ破棄してよい
+        }
+
+        AppLog.Write($"settings reloaded: {DescribeChanges(old, _settings)}");
+        _ = PollAsync(); // 表示をすぐ更新する
+    }
+
+    /// <summary>変わった項目を「名前 旧 -> 新」で並べる。反映されたかをログで確かめられるようにする。</summary>
+    internal static string DescribeChanges(AppSettings before, AppSettings after)
+    {
+        var changes = typeof(AppSettings).GetProperties()
+            .Where(p => p.CanRead && p.CanWrite && !Equals(p.GetValue(before), p.GetValue(after)))
+            .Select(p => $"{p.Name} {p.GetValue(before) ?? "null"} -> {p.GetValue(after) ?? "null"}")
+            .ToList();
+        return changes.Count == 0 ? "変更なし" : string.Join(", ", changes);
     }
 
     private static string BuildTooltip(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu)
@@ -323,6 +444,10 @@ internal sealed class TrayAppContext : ApplicationContext
         if (eta is not null)
         {
             q += $"  ETA {Format.Eta(eta)}";
+        }
+        else if (queue == 0 && last?.EndedAt is DateTimeOffset ended)
+        {
+            q += $"  {Format.SinceFinished(ended, DateTimeOffset.Now)}";
         }
 
         string g = gpu is GpuSnapshot s
@@ -435,6 +560,7 @@ internal sealed class TrayAppContext : ApplicationContext
     protected override void ExitThreadCore()
     {
         _timer.Stop();
+        _settingsWatcher.Dispose();
         _shutdown.Cancel();
         _tray.Visible = false; // 先に消さないとトレイに残骸が残る
         _tray.Icon?.Dispose();
