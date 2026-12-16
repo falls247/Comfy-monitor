@@ -40,6 +40,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `PreviewPlaylist.cs` | スライドする画像の並びと位置。削除された画像を参照で 1 枚ずつ外せる（UI 非依存） |
 | `LayeredWindow.cs` | `UpdateLayeredWindow` のラッパー。ピクセルごとのα値でオーバーレイを画面に出す |
 | `EtaEstimator.cs` | 直近の成功した 1 件の実行時間から、キューの残り時間と終了時刻を推定する（UI 非依存） |
+| `CoolDownTracker.cs` | キュー完了後、GPU 温度が `CoolDownTempC` を下回ったら 1 回だけ知らせる（UI 非依存） |
 | `BarAnimator.cs` | バーの表示値を目標値へ指数的に近づける（UI 非依存） |
 | `HistoryParser.cs` | history の `status.messages` のタイムスタンプ差から処理時間を出す |
 | `QueueTracker.cs` | キュー数が「>0 → 0」に変わったことを検知し、件数と経過時間をまとめる |
@@ -53,7 +54,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 2. `PollAsync` は `ComfyClient.GetQueueRemainingAsync` を呼ぶ。未接続のときは null が返る。
 3. 接続できていれば `GetLastRunAsync` → `HistoryParser.Parse` で `_lastRun` を更新する。未接続の間は前の値を表示し続ける。
 4. `NvmlGpuMonitor.Read` で GPU の値を取る。
-5. `EtaEstimator.Update` で ETA（推定終了）を計算する。`QueueTracker.Update` が完了を検知したら `ShowBalloonTip` で通知する。
+5. `EtaEstimator.Update` で ETA（推定終了）を計算し、`CoolDownTracker.Update` で冷却の完了を判定する。通知は `Notify` がまとめて出す。`QueueTracker.Update` が完了を検知したら `ShowBalloonTip` で通知する。
 6. `OverlayForm.UpdateView`、`SetTrayIcon`、`_tray.Text` を更新する。`UpdateView` はバーの目標値を `BarAnimator.SetTarget` に渡し、差があれば `_animTimer`（16ms）を動かす。値が収まると `_animTimer` は止まる。
 7. プレビューが ON で、`_lastRun.PromptId` が `_previewPromptId` と違えば、`LoadPreviewAsync` を待たずに開始する。`/view` から取った画像を `Thumbnail.Create` で長辺 768px に縮小し、`PreviewItem` にまとめて `OverlayForm.SetPreviewImages` に渡す（所有権も移る）。取れなかった画像（削除済みなど）は飛ばす。`_slideTimer` は `PreviewIntervalSec` ごとに `AdvanceSlideAsync` を呼ぶ。次に出す画像を `ComfyClient.ImageExistsAsync`（`HEAD /view`）で確かめ、404 なら `PreviewPlaylist.Remove` で外して次を確かめる。1 枚だけのときも、存在確認のためにタイマーを回す。
 
@@ -73,6 +74,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | ETA の推定方法を変える（例：直近 N 件の平均にする） | `EtaEstimator.Update` | `EtaEstimatorTests` を直す |
 | バーの追従速度を変える | `BarAnimator.TimeConstantFor` | `BarAnimatorTests` を直す |
 | プレビューの対象画像を変える | `HistoryParser.ParseImages` | `PreviewTests` を直す |
+| 透過度の刻みや範囲を変える | `OverlayForm.NextOpacity` / `ClampOpacity` / `MinOpacity` | `OverlayOpacityTests` を直す |
 | 拡大率の刻みや範囲を変える | `OverlayForm.NextScale` / `MinScale` / `MaxScale` | `OverlayScaleTests` を直す |
 | 設定項目を足す | `AppSettings`（範囲の補正は `Load`）→ 使う場所 | 既存の settings.json にキーが無い場合は既定値になる |
 | 通知の条件を変える | `QueueTracker.Update` | `QueueTrackerTests` を直す |
@@ -88,7 +90,9 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `PreviewTests` | output 画像を優先し、無ければ temp を使う。縦横比を保って枠に収める。スライドは最後から最初に戻る |
 | `EtaEstimatorTests` | 連続実行のときは直前の終了時刻を、空のキューに投入したときは投入した時刻を開始時刻にする。エラーの実行時間は使わない。履歴が無いとき・キューが空のときは null |
 | `TempBarTests` | 30°C 以下は 0、80°C 以上は 1 で、その間は比例する。色は青→緑→赤 |
+| `CoolDownTrackerTests` | 完了後にしきい値を下回ったら 1 回だけ出す（しきい値ちょうどでは出ない）。冷える前に再投入したら取り消す。完了時点で冷えていればすぐ出す。未接続でも待ち続ける |
 | `BarAnimatorTests` | τ（時定数）経過で約 63% 進み、目標値に吸着して止まる。時定数は更新間隔の 3 割（80〜1500ms） |
+| `OverlayOpacityTests` | Alt+ホイール 1 ノッチで 5% ずつ変え、0.2〜1.0 に収める |
 | `OverlayScaleTests` | Ctrl+ホイール 1 ノッチで 10% ずつ拡大縮小し、0.6〜3.0 倍の範囲に収める |
 | `PreviewPlaylistTests` | 削除された画像を外すとき、表示中の位置を保ち、外した画像を破棄する。最後の 1 枚まで外しても落ちない |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
@@ -98,12 +102,15 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 ## 8. 落とし穴
 - `queue_remaining` には**実行中の 1 件も含まれる**。
 - 生成中（特に最後の画像保存）は ComfyUI の応答が遅れ、ポーリングが一時的にタイムアウトする。`QueueTracker` は `ResetAfter`（15 秒）未満の途切れでは状態を保つ。以前はタイムアウト 1 回でリセットしていたため、完了通知を取りこぼしていた。HTTP のタイムアウトも 2 秒から 5 秒に延ばした。`EtaEstimator` も、途切れたときに状態を消さない。
+- 冷却完了の通知：完了した時点ですでに冷えていれば、完了の通知に 1 行足して 1 回で出す（続けて出すと、後の通知で前の通知が消えるため）。冷える前にキューが >0 に戻ったら取り消す。GPU の値が取れない間は待ち続ける。
+- `AppSettings.Load` は読み込んだ後に保存し直す。版が上がって増えた設定項目も settings.json に書き出される。
 - 通知が来ないときは、まず `monitor.log` に `queue 1 -> 0` と `notify:` が出ているかを見る。出ているのに表示されない場合は、Windows 側（応答不可モード、通知設定）を疑う。
 - VRAM は `nvmlDeviceGetMemoryInfo_v2` で取っている（nvidia-smi と同じく予約領域を除く）。v1 だと約 300MB 多く出る。v2 が使えないときだけ v1 にフォールバックする。
 - `/history?max_items=1` は最新の 1 件を返す（ComfyUI の `get_history` は `offset<0` のとき末尾から数える）。WebUI で履歴を消すと Last は「--」になる。
 - 処理時間は `execution_start` から `execution_success`/`error`/`interrupted` までで、キューで待った時間は含まない。
 - トレイアイコンは `GetHicon` で作ったハンドルを `DestroyIcon` しないと GDI リークになる。値が変わったときだけ作り直している。
 - 終了時に `_tray.Visible=false` にしないと、トレイにアイコンの残骸が残る。
+- Alt+ホイールで行の部分の透過度（`_opacity`）を変え、`OverlayOpacity` に保存する。Alt を離したときにシステムメニューのキー操作モードに入らないよう、`WndProc` で `SC_KEYMENU` を捨てている。
 - オーバーレイには `WS_EX_NOACTIVATE` を付けていない。付けるとクリックしても前面化できず、Ctrl+ホイールを受け取れない。表示したときにフォーカスを奪わないよう `ShowWithoutActivation` を true にしている。
 - 温度のバーは、`TempBarMinC`（既定 30°C）を 0%、`TempBarMaxC`（既定 80°C）を 100% として長さを決める（`TempFraction`）。色は表示中の長さに合わせ、`HeatColor` で青→緑→赤と変わる。文字色の警告（橙・赤）は、これとは別に `TempWarnC` で決まる。
 - ETA は「直近の成功した 1 件の時間 × 残り件数」から、実行中の 1 件の経過時間を引いて求める。ワークフローや解像度が 1 件ごとに違うキューでは外れる。実行中の 1 件が推定時間を超えたら、その 1 件の残りは 0 とみなす。ETA の行のバーは、実行中の 1 件の推定進み具合を表す。

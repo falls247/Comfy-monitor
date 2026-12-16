@@ -18,6 +18,8 @@ internal sealed class AppSettings
     public int? OverlayY { get; set; }
     public double OverlayScale { get; set; } = 1.0;
     public bool NotifyOnQueueDone { get; set; } = true;
+    public bool NotifyOnCoolDown { get; set; } = true; // キュー完了後、GPU が CoolDownTempC 未満に冷えたら通知
+    public int CoolDownTempC { get; set; } = 42;
     public bool PreviewEnabled { get; set; } = true;
     public double PreviewIntervalSec { get; set; } = 3.0;
     public int PreviewMaxImages { get; set; } = 32;
@@ -42,7 +44,7 @@ internal sealed class AppSettings
                 if (s != null)
                 {
                     s.PollIntervalMs = Math.Clamp(s.PollIntervalMs, 250, 60_000);
-                    s.OverlayOpacity = Math.Clamp(s.OverlayOpacity, 0.2, 1.0);
+                    s.OverlayOpacity = OverlayForm.ClampOpacity(s.OverlayOpacity);
                     s.OverlayScale = OverlayForm.ClampScale(s.OverlayScale);
                     if (s.TempBarMaxC <= s.TempBarMinC)
                     {
@@ -50,6 +52,7 @@ internal sealed class AppSettings
                     }
                     s.PreviewIntervalSec = double.IsFinite(s.PreviewIntervalSec) ? Math.Clamp(s.PreviewIntervalSec, 0.5, 3600) : 3.0;
                     s.PreviewMaxImages = Math.Clamp(s.PreviewMaxImages, 1, 256);
+                    s.Save(); // 版が上がって増えた項目も書き出し、ユーザーが編集できるようにする
                     return s;
                 }
             }
