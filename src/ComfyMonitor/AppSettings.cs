@@ -20,8 +20,15 @@ internal sealed class AppSettings
     public bool NotifyOnQueueDone { get; set; } = true;
     public bool NotifyOnCoolDown { get; set; } = true; // キュー完了後、GPU が CoolDownTempC 未満に冷えたら通知
     public int CoolDownTempC { get; set; } = 42;
-    public bool ShowCpu { get; set; } = true; // オーバーレイに CPU 使用率の行を出す
-    public bool ShowMem { get; set; } = true; // オーバーレイにシステムのメモリ使用量の行を出す
+    // オーバーレイに出す行（メニューの「表示する項目」）。全部 false にすると ComfyUI の行だけ出す
+    public bool ShowQueue { get; set; } = true;
+    public bool ShowLast { get; set; } = true;
+    public bool ShowEta { get; set; } = true;
+    public bool ShowCpu { get; set; } = true;
+    public bool ShowMem { get; set; } = true;
+    public bool ShowGpu { get; set; } = true;
+    public bool ShowVram { get; set; } = true;
+    public bool ShowTemp { get; set; } = true;
     public bool PreviewEnabled { get; set; } = true;
     public double PreviewIntervalSec { get; set; } = 3.0;
     public int PreviewMaxImages { get; set; } = 32;
@@ -83,6 +90,50 @@ internal sealed class AppSettings
             {
                 prop.SetValue(this, prop.GetValue(other));
             }
+        }
+    }
+
+    /// <summary>Show* をまとめたもの。プロパティにしないのは、CopyFrom と変更ログ（DescribeChanges）に二重に出さないため。</summary>
+    public OverlayRows GetVisibleRows()
+    {
+        var rows = OverlayRows.None;
+        foreach (var (row, _) in OverlayRowSet.MenuItems)
+        {
+            if (IsRowVisible(row))
+            {
+                rows |= row;
+            }
+        }
+
+        return rows;
+    }
+
+    public bool IsRowVisible(OverlayRows row) => row switch
+    {
+        OverlayRows.Queue => ShowQueue,
+        OverlayRows.Last => ShowLast,
+        OverlayRows.Eta => ShowEta,
+        OverlayRows.Cpu => ShowCpu,
+        OverlayRows.Mem => ShowMem,
+        OverlayRows.Gpu => ShowGpu,
+        OverlayRows.Vram => ShowVram,
+        OverlayRows.Temp => ShowTemp,
+        _ => throw new ArgumentOutOfRangeException(nameof(row), row, "1 行だけを指定する"),
+    };
+
+    public void SetRowVisible(OverlayRows row, bool visible)
+    {
+        switch (row)
+        {
+            case OverlayRows.Queue: ShowQueue = visible; break;
+            case OverlayRows.Last: ShowLast = visible; break;
+            case OverlayRows.Eta: ShowEta = visible; break;
+            case OverlayRows.Cpu: ShowCpu = visible; break;
+            case OverlayRows.Mem: ShowMem = visible; break;
+            case OverlayRows.Gpu: ShowGpu = visible; break;
+            case OverlayRows.Vram: ShowVram = visible; break;
+            case OverlayRows.Temp: ShowTemp = visible; break;
+            default: throw new ArgumentOutOfRangeException(nameof(row), row, "1 行だけを指定する");
         }
     }
 

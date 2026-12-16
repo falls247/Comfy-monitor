@@ -23,8 +23,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly ToolStripMenuItem _overlayItem;
     private readonly ToolStripMenuItem _previewItem;
     private readonly ToolStripMenuItem _startupItem;
-    private readonly ToolStripMenuItem _cpuItem;
-    private readonly ToolStripMenuItem _memItem;
+    private readonly Dictionary<OverlayRows, ToolStripMenuItem> _rowItems = [];
     private readonly System.Windows.Forms.Timer _timer;
 
     private bool _polling;
@@ -59,17 +58,15 @@ internal sealed class TrayAppContext : ApplicationContext
             Checked = settings.PreviewEnabled,
         };
         _startupItem = new ToolStripMenuItem("Windows 起動時に開始", null, (_, _) => ToggleStartup());
-        _cpuItem = new ToolStripMenuItem("CPU 使用率", null, (_, _) => ToggleSystemRow(cpu: true))
-        {
-            Checked = settings.ShowCpu,
-        };
-        _memItem = new ToolStripMenuItem("メモリ使用量", null, (_, _) => ToggleSystemRow(cpu: false))
-        {
-            Checked = settings.ShowMem,
-        };
         var rowsMenu = new ToolStripMenuItem("表示する項目");
-        rowsMenu.DropDownItems.Add(_cpuItem);
-        rowsMenu.DropDownItems.Add(_memItem);
+        foreach (var (row, label) in OverlayRowSet.MenuItems)
+        {
+            var item = new ToolStripMenuItem(label, null, (_, _) => ToggleRow(row));
+            _rowItems[row] = item;
+            rowsMenu.DropDownItems.Add(item);
+        }
+
+        UpdateRowItems();
         // 項目を選んでもメニューを閉じない（続けて切り替えられるように）
         rowsMenu.DropDown.Closing += (_, e) =>
         {
@@ -134,7 +131,7 @@ internal sealed class TrayAppContext : ApplicationContext
         };
         _overlay.UpdateView(null, null, null, _gpu.Read(), settings.TempWarnC,
             settings.NotifyOnCoolDown ? settings.CoolDownTempC : null, false, DateTimeOffset.Now,
-            _sys.Read(), settings.ShowCpu, settings.ShowMem);
+            _sys.Read(), settings.GetVisibleRows());
         // 自動起動のときは前面に出さない（保存済みの OverlayVisible は変えないので、次に手動で起動すれば出る）
         if (settings.OverlayVisible && !launchedAtStartup)
         {
@@ -210,7 +207,7 @@ internal sealed class TrayAppContext : ApplicationContext
             }
 
             _overlay.UpdateView(queue, _lastRun, eta, gpu, _settings.TempWarnC, coolThresholdC, coolWaiting, DateTimeOffset.Now,
-                sys, _settings.ShowCpu, _settings.ShowMem);
+                sys, _settings.GetVisibleRows());
             SetTrayIcon(queue);
             _tray.Text = Truncate(BuildTooltip(queue, _lastRun, eta, gpu, sys, _settings.ShowCpu, _settings.ShowMem), 127);
 
@@ -374,22 +371,30 @@ internal sealed class TrayAppContext : ApplicationContext
         _coolDownItem.ToolTipText = $"キュー完了後、GPU 温度が {_settings.CoolDownTempC}°C を下回ったら通知する。温度は settings.json の CoolDownTempC で変えられる";
     }
 
-    /// <summary>CPU（cpu = true）かメモリの行の表示を切り替えて保存し、すぐに描き直す。</summary>
-    private void ToggleSystemRow(bool cpu)
+    /// <summary>行の表示を切り替えて保存し、すぐに描き直す。</summary>
+    private void ToggleRow(OverlayRows row)
     {
-        if (cpu)
+        bool show = !_settings.IsRowVisible(row);
+        if (!show && !OverlayRowSet.CanHide(_settings.GetVisibleRows(), row))
         {
-            _settings.ShowCpu = !_settings.ShowCpu;
-            _cpuItem.Checked = _settings.ShowCpu;
-        }
-        else
-        {
-            _settings.ShowMem = !_settings.ShowMem;
-            _memItem.Checked = _settings.ShowMem;
+            return; // 最後の 1 行（項目は無効にしてあるので、通常はここに来ない）
         }
 
+        _settings.SetRowVisible(row, show);
         _settings.Save();
+        UpdateRowItems();
         _ = PollAsync();
+    }
+
+    /// <summary>チェックを設定に合わせる。残り 1 行の項目は、オフにできないよう無効にする。</summary>
+    private void UpdateRowItems()
+    {
+        var visible = _settings.GetVisibleRows();
+        foreach (var (row, item) in _rowItems)
+        {
+            item.Checked = visible.HasFlag(row);
+            item.Enabled = OverlayRowSet.CanHide(visible, row);
+        }
     }
 
     private void ToggleCoolDownNotify()
@@ -445,8 +450,7 @@ internal sealed class TrayAppContext : ApplicationContext
             _overlayItem.Checked = _overlay.Visible;
         }
 
-        _cpuItem.Checked = _settings.ShowCpu; // 行の出し入れは最後の PollAsync で反映される
-        _memItem.Checked = _settings.ShowMem;
+        UpdateRowItems(); // 行の出し入れは最後の PollAsync で反映される
         _coolDownItem.Checked = _settings.NotifyOnCoolDown;
         UpdateCoolDownTooltip();
         if (!_settings.NotifyOnCoolDown)
