@@ -48,7 +48,8 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `OverlayRows.cs` | オーバーレイの行のフラグと、メニューの並び（`OverlayRowSet.MenuItems`）。全部オフのときの扱い（`Effective`）と、最後の 1 行をオフにさせない判定（`CanHide`）（UI 非依存） |
 | `SystemMonitor.cs` | CPU 使用率（PDH の `% Processor Utility`。取れなければ `GetSystemTimes` の前回との差、`CpuPercent`）、実効クロック（PDH の `Processor Frequency` × `% Processor Performance`、`EffectiveGhz`）、物理メモリの使用量（`GlobalMemoryStatusEx`）を取る。PDH のクエリを持つので `Dispose` する |
 | `SettingsWatcher.cs` | settings.json の変更を監視し、外部で編集した内容を UI スレッドで `TrayAppContext.ApplySettings` に渡す |
-| `AppLog.cs` | `%APPDATA%\ComfyMonitor\monitor.log` に、キュー数の変化・通知・例外を追記する（1MB で 1 世代だけ回す） |
+| `AppLog.cs` | `%APPDATA%\ComfyMonitor\monitor.log` に、キュー数の変化・通知・例外を追記する（1MB で 1 世代だけ回す）。各行に `[PID]` を付ける。どのスレッドから呼んでもよい |
+| `LifecycleLog.cs` | 起動（`launch`：版・親プロセス・引数）、未処理の例外、Windows からの終了要求、プロセスの終了を記録する。UI スレッドの例外はダイアログを出さずにログに書いて動き続ける |
 | `Format.cs` | 表示用の文字列を整形する（オーバーレイ、ツールチップ、通知で共用） |
 | `tests/ComfyMonitor.Tests/` | xUnit のテスト |
 
@@ -103,8 +104,8 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `OverlayScaleTests` | Ctrl+ホイール 1 ノッチで 10% ずつ拡大縮小し、0.6〜3.0 倍の範囲に収める |
 | `PreviewPlaylistTests` | 削除された画像を外すとき、表示中の位置を保ち、外した画像を破棄する。最後の 1 枚まで外しても落ちない |
 | `SystemMonitorTests` | CPU 使用率は idle の差 ÷（kernel の差 + user の差）で出す。差が 100ms 分に満たないときと逆行のときは null。`Show*` はキーが無ければ true |
-| `CpuClockTests` | 実効クロックは基本クロック × % Processor Performance（100% 超えあり）。カウンタが取れない（0・NaN）ときは null |
 | `CpuUtilityTests` | CPU 使用率はタスクマネージャーと同じく 100% で止める。NaN は null |
+| `CpuClockTests` | 実効クロックは基本クロック × % Processor Performance（100% 超えあり）。カウンタが取れない（0・NaN）ときは null |
 | `RowVisibilityTests`（`SystemMonitorTests` 内） | `Show*` と行の対応。全部オフなら ComfyUI の行を出す。最後の 1 行はメニューでオフにできない |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
 
@@ -120,6 +121,13 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - 冷却待ちの状態はメモリにしか無い。そのため、起動して最初のポーリングで `CoolDownTracker.ResumeAfterRestart` を 1 回だけ呼ぶ。キューが空・最後の生成が 30 分（`CoolDownResumeWindow`）以内に終わっている・まだしきい値以上、のときは冷却待ちから始める。
 - 通知する温度は、Temp の行に常に `通知 <40°C` と出す（待っている間は `冷却待ち <40°C`）。トレイメニューの項目名にも出す。以前は待っている間しか出さなかったので、settings.json を変えても反映されたように見えなかった。
 - `ApplySettings` は、変わった項目を `settings reloaded: CoolDownTempC 42 -> 40` の形でログに書く（`DescribeChanges`）。冷却待ちの開始と終了もログに書く。
+- アプリが消えたときは、`monitor.log` を同じ `[PID]` の行で追う。
+  - `launch` → `start` の後に何も無い：外から強制終了された（`taskkill /F`、親のジョブごと終了など。これは何も書けない）。
+  - `exit requested: メニューの「終了」`：ユーザーが終了した。`exit requested: 理由不明 (...)` なら、括弧内が `ExitThread` の呼び出し元。
+  - `fatal exception`：ワーカースレッドの未処理例外で落ちた。`ui exception` は UI スレッドの例外で、アプリは動き続ける。
+  - `session ending` / `overlay: WM_QUERYENDSESSION`：Windows のサインアウト・シャットダウン・更新。
+  - `launch` の後に `start skipped`：二重起動だったので、すぐ終わった。
+- エージェントのシェルから `Start-Process` で起動すると、セッションを閉じたときに一緒に止まることがある。動作確認で常駐させるときは `explorer.exe "<exe>"` で起動する（親が explorer になり、切り離される）。
 - 通知が来ないときは、まず `monitor.log` に `queue 1 -> 0` と `notify:` が出ているかを見る。出ているのに表示されない場合は、Windows 側（応答不可モード、通知設定）を疑う。
 - CPU 使用率は、タスクマネージャーと同じ PDH の `% Processor Utility`（動いていた時間の割合 × クロックの上がり下がり）を、100% で止めて出す。以前の `GetSystemTimes`（`% Processor Time` 相当）は、ターボ中に体感より 10〜20 ポイント低く出ていた（実測：Utility 63〜68% に対して 47〜50%）。`GetSystemTimes` は、PDH が使えないときの代わりとして残している。その累計は約 15.6ms 刻みでしか進まないため、全コア合計で 100ms 分に満たない差は捨てて前回の値を出す（設定の反映で `PollAsync` が続けて走ったときに 0% や 100% に振れないように）。起動直後の 1 回は「CPU : --」になる。メモリは「全体 − 利用可能」で、タスクマネージャーの「使用中」とほぼ同じ。
 - 行はメニューの「表示する項目」で 1 行ずつ出し入れできる。残り 1 行の項目は無効になり、オフにできない。settings.json で全部 false にした場合は、ComfyUI の行だけ出す（空の窓はつかめず、右クリックもできなくなるため）。Temp の行を消すと、冷却待ちの表示（`冷却待ち <42°C`）も見えなくなる（通知は出る）。バーの目標値は行を消している間も更新するので、表示に戻したときに古い長さから動き出さない。

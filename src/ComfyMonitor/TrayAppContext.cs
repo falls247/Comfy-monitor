@@ -27,6 +27,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly System.Windows.Forms.Timer _timer;
 
     private bool _polling;
+    private string? _exitReason; // ログに残す終了の理由。null なら呼び出し元を記録する
     private bool _loggedCoolWaiting;
     private bool _cooldownResumeChecked;
 
@@ -94,7 +95,11 @@ internal sealed class TrayAppContext : ApplicationContext
         menu.Items.Add(_startupItem);
         menu.Items.Add("設定ファイルを開く", null, (_, _) => OpenUrl(AppSettings.FilePath));
         menu.Items.Add(new ToolStripSeparator());
-        menu.Items.Add("終了", null, (_, _) => ExitThread());
+        menu.Items.Add("終了", null, (_, _) =>
+        {
+            _exitReason = "メニューの「終了」";
+            ExitThread();
+        });
         menu.Opening += (_, _) => _startupItem.Checked = SafeIsStartupEnabled();
 
         _tray = new NotifyIcon
@@ -623,6 +628,9 @@ internal sealed class TrayAppContext : ApplicationContext
 
     protected override void ExitThreadCore()
     {
+        AppLog.Write(_exitReason is not null
+            ? $"exit requested: {_exitReason}"
+            : $"exit requested: 理由不明 ({LifecycleLog.CallerSummary(1)})");
         _timer.Stop();
         _settingsWatcher.Dispose();
         _shutdown.Cancel();
