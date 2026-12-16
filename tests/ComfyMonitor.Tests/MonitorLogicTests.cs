@@ -529,9 +529,33 @@ public class SystemMonitorTests
     [Fact]
     public void NewDisplaySettings_DefaultOnWhenMissing()
     {
-        // 前の版の settings.json にはキーが無い。更新しても CPU とメモリの行は出る
+        // 前の版の settings.json にはキーが無い。更新しても、すべての行が出る
         var s = AppSettings.Parse("""{"Port": 8188}""")!;
-        Assert.True(s.ShowCpu);
-        Assert.True(s.ShowMem);
+        var all = OverlayRowSet.MenuItems.Aggregate(OverlayRows.None, (acc, m) => acc | m.Row);
+        Assert.Equal(all, s.GetVisibleRows());
+    }
+
+    [Fact]
+    public void RowVisibility_MapsEachSettingToItsOwnRow()
+    {
+        // Show* と行の対応を取り違えると、別の行が消える
+        var s = AppSettings.Parse("""{"ShowLast": false, "ShowVram": false}""")!;
+        Assert.False(s.GetVisibleRows().HasFlag(OverlayRows.Last));
+        Assert.False(s.GetVisibleRows().HasFlag(OverlayRows.Vram));
+        Assert.True(s.GetVisibleRows().HasFlag(OverlayRows.Gpu));
+
+        s.SetRowVisible(OverlayRows.Last, true);
+        Assert.True(s.ShowLast);
+    }
+
+    [Fact]
+    public void RowVisibility_NeverEmpty()
+    {
+        // 全部オフでも ComfyUI の行は出す（空の窓はつかめなくなる）。メニューでは最後の 1 行をオフにさせない
+        Assert.Equal(OverlayRows.Queue, OverlayRowSet.Effective(OverlayRows.None));
+        Assert.Equal(OverlayRows.Cpu, OverlayRowSet.Effective(OverlayRows.Cpu));
+        Assert.False(OverlayRowSet.CanHide(OverlayRows.Temp, OverlayRows.Temp));
+        Assert.True(OverlayRowSet.CanHide(OverlayRows.Temp | OverlayRows.Gpu, OverlayRows.Temp));
+        Assert.True(OverlayRowSet.CanHide(OverlayRows.Temp, OverlayRows.Gpu)); // オフの行（オンに戻す操作）はいつでも選べる
     }
 }

@@ -83,7 +83,7 @@ internal sealed class OverlayForm : Form
         _bars.TimeConstantMs = BarAnimator.TimeConstantFor(settings.PollIntervalMs);
         _animTimer.Tick += (_, _) => AnimateBars();
         UpdateView(null, null, null, null, settings.TempWarnC, null, false, DateTimeOffset.Now,
-            default, settings.ShowCpu, settings.ShowMem);
+            default, settings.GetVisibleRows());
         Location = InitialLocation(settings, Size);
         KeepOnScreen(); // 保存位置のままだとプレビュー分の高さで画面外にはみ出すことがある
     }
@@ -122,46 +122,58 @@ internal sealed class OverlayForm : Form
     /// <param name="coolThresholdC">冷却完了の通知が ON なら、そのしきい値（°C）。OFF なら null。</param>
     /// <param name="coolWaiting">キュー完了後、冷却を待っている最中なら true。</param>
     /// <param name="now">キューが空のときに「完了から何分経ったか」を出すための現在時刻。</param>
-    /// <param name="sys">CPU とメモリの値。<paramref name="showCpu"/> / <paramref name="showMem"/> が false の行は出さない。</param>
+    /// <param name="sys">CPU とメモリの値。</param>
+    /// <param name="visible">出す行。全部オフなら ComfyUI の行だけ出す（<see cref="OverlayRowSet.Effective"/>）。</param>
     public void UpdateView(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu, int tempWarnC, int? coolThresholdC,
-        bool coolWaiting, DateTimeOffset now, SystemSnapshot sys, bool showCpu, bool showMem)
+        bool coolWaiting, DateTimeOffset now, SystemSnapshot sys, OverlayRows visible)
     {
+        visible = OverlayRowSet.Effective(visible);
         var rows = new List<Row>(8);
 
-        rows.Add(queue is int q
-            ? new Row($"ComfyUI  Queue: {q}", q > 0 ? Color.LightSkyBlue : Normal, null, default)
-            : new Row("ComfyUI: 未接続", Dim, null, default));
+        if (visible.HasFlag(OverlayRows.Queue))
+        {
+            rows.Add(queue is int q
+                ? new Row($"ComfyUI  Queue: {q}", q > 0 ? Color.LightSkyBlue : Normal, null, default)
+                : new Row("ComfyUI: 未接続", Dim, null, default));
+        }
 
-        rows.Add(new Row($"Last : {Format.LastRun(last)}", last?.Status == "error" ? Danger : Normal, null, default));
+        if (visible.HasFlag(OverlayRows.Last))
+        {
+            rows.Add(new Row($"Last : {Format.LastRun(last)}", last?.Status == "error" ? Danger : Normal, null, default));
+        }
 
+        // バーの目標値は、行を出さないときも更新する（表示に戻したとき、古い長さから伸び縮みしないように）
         // ETA の行のバーは、実行中の 1 件の推定進み具合。キューが空なら 0 に戻す
         _bars.SetTarget("eta", eta?.CurrentProgress ?? 0);
-        if (eta is not null)
+        if (visible.HasFlag(OverlayRows.Eta))
         {
-            rows.Add(new Row($"ETA  : {Format.Eta(eta)}", Color.LightSkyBlue, "eta", Color.FromArgb(25, 95, 120)));
-        }
-        else if (queue == 0 && last?.EndedAt is DateTimeOffset ended)
-        {
-            // キューが空なら、最後のプロンプトが終わってからの経過時間を出す（GPU を休ませた時間の目安）
-            rows.Add(new Row($"ETA  : {Format.SinceFinished(ended, now)}", Normal, null, default));
-        }
-        else
-        {
-            rows.Add(new Row("ETA  : --", Dim, null, default));
+            if (eta is not null)
+            {
+                rows.Add(new Row($"ETA  : {Format.Eta(eta)}", Color.LightSkyBlue, "eta", Color.FromArgb(25, 95, 120)));
+            }
+            else if (queue == 0 && last?.EndedAt is DateTimeOffset ended)
+            {
+                // キューが空なら、最後のプロンプトが終わってからの経過時間を出す（GPU を休ませた時間の目安）
+                rows.Add(new Row($"ETA  : {Format.SinceFinished(ended, now)}", Normal, null, default));
+            }
+            else
+            {
+                rows.Add(new Row("ETA  : --", Dim, null, default));
+            }
         }
 
         // CPU とメモリは GPU の行の上に出す
-        if (showCpu)
+        _bars.SetTarget("cpu", (sys.CpuPercent ?? 0) / 100.0);
+        if (visible.HasFlag(OverlayRows.Cpu))
         {
-            _bars.SetTarget("cpu", (sys.CpuPercent ?? 0) / 100.0);
             rows.Add(sys.CpuPercent is double cpu
                 ? new Row($"CPU  : {cpu,3:0}%", Normal, "cpu", Color.FromArgb(30, 120, 90))
                 : new Row("CPU  : --", Dim, null, default));
         }
 
-        if (showMem)
+        _bars.SetTarget("mem", sys.MemPercent / 100.0);
+        if (visible.HasFlag(OverlayRows.Mem))
         {
-            _bars.SetTarget("mem", sys.MemPercent / 100.0);
             rows.Add(sys.MemTotal > 0
                 ? new Row(
                     $"MEM  : {Format.Gb(sys.MemUsed)} / {Format.Gb(sys.MemTotal)} GB ({sys.MemPercent:0}%)",
@@ -176,22 +188,39 @@ internal sealed class OverlayForm : Form
             _bars.SetTarget("gpu", g.UtilPercent / 100.0);
             _bars.SetTarget("vram", g.MemPercent / 100.0);
             _bars.SetTarget("temp", TempFraction(g.TempC, _tempBarMinC, _tempBarMaxC));
-            rows.Add(new Row($"GPU  : {g.UtilPercent,3}%", Normal, "gpu", Color.FromArgb(30, 90, 160)));
-            rows.Add(new Row(
-                $"VRAM : {Format.Gb(g.MemUsed)} / {Format.Gb(g.MemTotal)} GB ({g.MemPercent:0}%)",
-                g.MemPercent >= 95 ? Warn : Normal,
-                "vram",
-                g.MemPercent >= 95 ? Color.FromArgb(150, 90, 20) : Color.FromArgb(90, 60, 150)));
-            Color tc = TempColor(g.TempC, tempWarnC);
-            // 通知する温度は常に出す（設定を変えたことが画面で分かるように）。待っている間は「冷却待ち」にする
-            string cooling = coolThresholdC is int c ? (coolWaiting ? $"  冷却待ち <{c}°C" : $"  通知 <{c}°C") : "";
-            rows.Add(new Row($"Temp : {g.TempC,3}°C{cooling}", tc, "temp", default, GradientBar: true));
         }
-        else
+
+        if (visible.HasFlag(OverlayRows.Gpu))
         {
-            rows.Add(new Row("GPU  : N/A", Dim, null, default));
-            rows.Add(new Row("VRAM : N/A", Dim, null, default));
-            rows.Add(new Row("Temp : N/A", Dim, null, default));
+            rows.Add(gpu is GpuSnapshot gu
+                ? new Row($"GPU  : {gu.UtilPercent,3}%", Normal, "gpu", Color.FromArgb(30, 90, 160))
+                : new Row("GPU  : N/A", Dim, null, default));
+        }
+
+        if (visible.HasFlag(OverlayRows.Vram))
+        {
+            rows.Add(gpu is GpuSnapshot gv
+                ? new Row(
+                    $"VRAM : {Format.Gb(gv.MemUsed)} / {Format.Gb(gv.MemTotal)} GB ({gv.MemPercent:0}%)",
+                    gv.MemPercent >= 95 ? Warn : Normal,
+                    "vram",
+                    gv.MemPercent >= 95 ? Color.FromArgb(150, 90, 20) : Color.FromArgb(90, 60, 150))
+                : new Row("VRAM : N/A", Dim, null, default));
+        }
+
+        if (visible.HasFlag(OverlayRows.Temp))
+        {
+            if (gpu is GpuSnapshot gt)
+            {
+                Color tc = TempColor(gt.TempC, tempWarnC);
+                // 通知する温度は常に出す（設定を変えたことが画面で分かるように）。待っている間は「冷却待ち」にする
+                string cooling = coolThresholdC is int c ? (coolWaiting ? $"  冷却待ち <{c}°C" : $"  通知 <{c}°C") : "";
+                rows.Add(new Row($"Temp : {gt.TempC,3}°C{cooling}", tc, "temp", default, GradientBar: true));
+            }
+            else
+            {
+                rows.Add(new Row("Temp : N/A", Dim, null, default));
+            }
         }
 
         _rows = [.. rows];

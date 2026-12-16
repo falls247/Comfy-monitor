@@ -45,6 +45,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `HistoryParser.cs` | history の `status.messages` のタイムスタンプ差から処理時間を出す |
 | `QueueTracker.cs` | キュー数が「>0 → 0」に変わったことを検知し、件数と経過時間をまとめる |
 | `NvmlGpuMonitor.cs` | NVML（NVIDIA Management Library）で GPU 使用率、VRAM、温度を取る |
+| `OverlayRows.cs` | オーバーレイの行のフラグと、メニューの並び（`OverlayRowSet.MenuItems`）。全部オフのときの扱い（`Effective`）と、最後の 1 行をオフにさせない判定（`CanHide`）（UI 非依存） |
 | `SystemMonitor.cs` | CPU 使用率（`GetSystemTimes` の前回との差、`CpuPercent`）と物理メモリの使用量（`GlobalMemoryStatusEx`）を取る |
 | `SettingsWatcher.cs` | settings.json の変更を監視し、外部で編集した内容を UI スレッドで `TrayAppContext.ApplySettings` に渡す |
 | `AppLog.cs` | `%APPDATA%\ComfyMonitor\monitor.log` に、キュー数の変化・通知・例外を追記する（1MB で 1 世代だけ回す） |
@@ -55,7 +56,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 1. `TrayAppContext` のコンストラクタで `_timer`（`PollIntervalMs` ごと）を開始し、1 回目の `PollAsync` をすぐ実行する。
 2. `PollAsync` は `ComfyClient.GetQueueRemainingAsync` を呼ぶ。未接続のときは null が返る。
 3. 接続できていれば `GetLastRunAsync` → `HistoryParser.Parse` で `_lastRun` を更新する。未接続の間は前の値を表示し続ける。
-4. `NvmlGpuMonitor.Read` で GPU の値を、`SystemMonitor.Read` で CPU とメモリの値を取る。CPU とメモリの行は `ShowCpu` / `ShowMem` が true のときだけ `UpdateView` が足す。オーバーレイでは ETA と GPU の間に置き、ツールチップでは切り詰めに備えて末尾に置く。
+4. `NvmlGpuMonitor.Read` で GPU の値を、`SystemMonitor.Read` で CPU とメモリの値を取る。どの行を出すかは `AppSettings.GetVisibleRows()`（`Show*` をまとめたフラグ）で `UpdateView` に渡す。オーバーレイでは ETA と GPU の間に置き、ツールチップでは切り詰めに備えて末尾に置く。
 5. `EtaEstimator.Update` で ETA（推定終了）を計算し、`CoolDownTracker.Update` で冷却の完了を判定する。通知は `Notify` がまとめて出す。`QueueTracker.Update` が完了を検知したら `ShowBalloonTip` で通知する。
 6. `OverlayForm.UpdateView`、`SetTrayIcon`、`_tray.Text` を更新する。`UpdateView` はバーの目標値を `BarAnimator.SetTarget` に渡し、差があれば `_animTimer`（16ms）を動かす。値が収まると `_animTimer` は止まる。
 7. プレビューが ON で、`_lastRun.PromptId` が `_previewPromptId` と違えば、`LoadPreviewAsync` を待たずに開始する。`/view` から取った画像を `Thumbnail.Create` で長辺 768px に縮小し、`PreviewItem` にまとめて `OverlayForm.SetPreviewImages` に渡す（所有権も移る）。取れなかった画像（削除済みなど）は飛ばす。`_slideTimer` は `PreviewIntervalSec` ごとに `AdvanceSlideAsync` を呼ぶ。次に出す画像を `ComfyClient.ImageExistsAsync`（`HEAD /view`）で確かめ、404 なら `PreviewPlaylist.Remove` で外して次を確かめる。1 枚だけのときも、存在確認のためにタイマーを回す。
@@ -72,7 +73,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 |---|---|---|
 | 描画を変える | `OverlayForm.DrawRows` / `EnsurePreviewLayer` → `Render` | `Invalidate()` は効かないので、`Render()` を呼ぶ。文字は GDI+ の `DrawString` で描く（`TextRenderer` はα値を壊す） |
 | 表示項目を足す | `GpuSnapshot` / `SystemSnapshot` / `LastRunInfo` → 取得するクラス → `OverlayForm.UpdateView` に `Row` を追加（バーを出すなら `_bars.SetTarget` に 0〜1 を渡す）→ `BuildTooltip` | 行の幅は `RowChars` 文字分で固定。ツールチップは 127 文字で切り詰める（優先度の低い行は最後に置く） |
-| 表示・非表示を選べる行を足す | `AppSettings` に `ShowXxx` → `TrayAppContext` の「表示する項目」サブメニューに項目を足す（`ToggleSystemRow` を参考に）→ `ApplySettings` でチェックを直す → `UpdateView` の引数 | 既存の settings.json にキーが無いと既定値になる。既定は true にして、更新しても行が消えないようにする |
+| 表示・非表示を選べる行を足す | `OverlayRows` にフラグ → `OverlayRowSet.MenuItems` に項目名（メニューに自動で並ぶ）→ `AppSettings` に `ShowXxx` と `IsRowVisible` / `SetRowVisible` の分岐 → `OverlayForm.UpdateView` で `visible.HasFlag` を見て `Row` を足す | 既定は true にして、更新しても行が消えないようにする。`RowVisibilityTests` に対応を足す |
 | 更新間隔の候補を変える | `TrayAppContext.PollChoicesSec` / `SlideChoicesSec` | 候補にない値も settings.json で指定できる |
 | ETA の推定方法を変える（例：直近 N 件の平均にする） | `EtaEstimator.Update` | `EtaEstimatorTests` を直す |
 | バーの追従速度を変える | `BarAnimator.TimeConstantFor` | `BarAnimatorTests` を直す |
@@ -101,7 +102,8 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `SinceFinishedTests` | キューが空のときの ETA 欄（完了 +経過時間（終了時刻））。時計がずれていてもマイナスにしない |
 | `OverlayScaleTests` | Ctrl+ホイール 1 ノッチで 10% ずつ拡大縮小し、0.6〜3.0 倍の範囲に収める |
 | `PreviewPlaylistTests` | 削除された画像を外すとき、表示中の位置を保ち、外した画像を破棄する。最後の 1 枚まで外しても落ちない |
-| `SystemMonitorTests` | CPU 使用率は idle の差 ÷（kernel の差 + user の差）で出す。差が 100ms 分に満たないときと逆行のときは null。`ShowCpu` / `ShowMem` はキーが無ければ true |
+| `SystemMonitorTests` | CPU 使用率は idle の差 ÷（kernel の差 + user の差）で出す。差が 100ms 分に満たないときと逆行のときは null。`Show*` はキーが無ければ true |
+| `RowVisibilityTests`（`SystemMonitorTests` 内） | `Show*` と行の対応。全部オフなら ComfyUI の行を出す。最後の 1 行はメニューでオフにできない |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
 
 `dotnet test tests/ComfyMonitor.Tests` で実行する。
@@ -118,6 +120,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - `ApplySettings` は、変わった項目を `settings reloaded: CoolDownTempC 42 -> 40` の形でログに書く（`DescribeChanges`）。冷却待ちの開始と終了もログに書く。
 - 通知が来ないときは、まず `monitor.log` に `queue 1 -> 0` と `notify:` が出ているかを見る。出ているのに表示されない場合は、Windows 側（応答不可モード、通知設定）を疑う。
 - CPU 使用率は `GetSystemTimes` の差から出すので、タスクマネージャーの値（「Processor Utility」の数え方でターボを含む）とは数 % ずれることがある。累計は約 15.6ms 刻みでしか進まないため、全コア合計で 100ms 分に満たない差は捨てて前回の値を出す（設定の反映で `PollAsync` が続けて走ったときに 0% や 100% に振れないように）。起動直後の 1 回は「CPU : --」になる。メモリは「全体 − 利用可能」で、タスクマネージャーの「使用中」とほぼ同じ。
+- 行はメニューの「表示する項目」で 1 行ずつ出し入れできる。残り 1 行の項目は無効になり、オフにできない。settings.json で全部 false にした場合は、ComfyUI の行だけ出す（空の窓はつかめず、右クリックもできなくなるため）。Temp の行を消すと、冷却待ちの表示（`冷却待ち <42°C`）も見えなくなる（通知は出る）。バーの目標値は行を消している間も更新するので、表示に戻したときに古い長さから動き出さない。
 - CPU 温度は未対応。Windows 標準で管理者権限なしに読める ACPI の温度ゾーン（`\Thermal Zone Information(*)\Temperature`）は、このマザーボードでは 301K（27.85°C）の固定値で、負荷をかけても変わらない。本物の値はカーネルドライバと管理者権限が要る（LibreHardwareMonitor などが常駐していれば、その WMI から読む方法はある）。
 - VRAM は `nvmlDeviceGetMemoryInfo_v2` で取っている（nvidia-smi と同じく予約領域を除く）。v1 だと約 300MB 多く出る。v2 が使えないときだけ v1 にフォールバックする。
 - `/history?max_items=1` は最新の 1 件を返す（ComfyUI の `get_history` は `offset<0` のとき末尾から数える）。WebUI で履歴を消すと Last は「--」になる。
