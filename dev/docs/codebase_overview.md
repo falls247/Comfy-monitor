@@ -46,7 +46,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `QueueTracker.cs` | キュー数が「>0 → 0」に変わったことを検知し、件数と経過時間をまとめる |
 | `NvmlGpuMonitor.cs` | NVML（NVIDIA Management Library）で GPU 使用率、VRAM、温度を取る |
 | `OverlayRows.cs` | オーバーレイの行のフラグと、メニューの並び（`OverlayRowSet.MenuItems`）。全部オフのときの扱い（`Effective`）と、最後の 1 行をオフにさせない判定（`CanHide`）（UI 非依存） |
-| `SystemMonitor.cs` | CPU 使用率（`GetSystemTimes` の前回との差、`CpuPercent`）と物理メモリの使用量（`GlobalMemoryStatusEx`）を取る |
+| `SystemMonitor.cs` | CPU 使用率（`GetSystemTimes` の前回との差、`CpuPercent`）、実効クロック（PDH の `Processor Frequency` × `% Processor Performance`、`EffectiveGhz`）、物理メモリの使用量（`GlobalMemoryStatusEx`）を取る。PDH のクエリを持つので `Dispose` する |
 | `SettingsWatcher.cs` | settings.json の変更を監視し、外部で編集した内容を UI スレッドで `TrayAppContext.ApplySettings` に渡す |
 | `AppLog.cs` | `%APPDATA%\ComfyMonitor\monitor.log` に、キュー数の変化・通知・例外を追記する（1MB で 1 世代だけ回す） |
 | `Format.cs` | 表示用の文字列を整形する（オーバーレイ、ツールチップ、通知で共用） |
@@ -103,6 +103,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `OverlayScaleTests` | Ctrl+ホイール 1 ノッチで 10% ずつ拡大縮小し、0.6〜3.0 倍の範囲に収める |
 | `PreviewPlaylistTests` | 削除された画像を外すとき、表示中の位置を保ち、外した画像を破棄する。最後の 1 枚まで外しても落ちない |
 | `SystemMonitorTests` | CPU 使用率は idle の差 ÷（kernel の差 + user の差）で出す。差が 100ms 分に満たないときと逆行のときは null。`Show*` はキーが無ければ true |
+| `CpuClockTests` | 実効クロックは基本クロック × % Processor Performance（100% 超えあり）。カウンタが取れない（0・NaN）ときは null |
 | `RowVisibilityTests`（`SystemMonitorTests` 内） | `Show*` と行の対応。全部オフなら ComfyUI の行を出す。最後の 1 行はメニューでオフにできない |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
 
@@ -121,6 +122,8 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - 通知が来ないときは、まず `monitor.log` に `queue 1 -> 0` と `notify:` が出ているかを見る。出ているのに表示されない場合は、Windows 側（応答不可モード、通知設定）を疑う。
 - CPU 使用率は `GetSystemTimes` の差から出すので、タスクマネージャーの値（「Processor Utility」の数え方でターボを含む）とは数 % ずれることがある。累計は約 15.6ms 刻みでしか進まないため、全コア合計で 100ms 分に満たない差は捨てて前回の値を出す（設定の反映で `PollAsync` が続けて走ったときに 0% や 100% に振れないように）。起動直後の 1 回は「CPU : --」になる。メモリは「全体 − 利用可能」で、タスクマネージャーの「使用中」とほぼ同じ。
 - 行はメニューの「表示する項目」で 1 行ずつ出し入れできる。残り 1 行の項目は無効になり、オフにできない。settings.json で全部 false にした場合は、ComfyUI の行だけ出す（空の窓はつかめず、右クリックもできなくなるため）。Temp の行を消すと、冷却待ちの表示（`冷却待ち <42°C`）も見えなくなる（通知は出る）。バーの目標値は行を消している間も更新するので、表示に戻したときに古い長さから動き出さない。
+- CPU のクロックは、PDH のカウンタを英語名で追加する（`PdhAddEnglishCounterW`）。`PdhAddCounter` だと、日本語の Windows ではカウンタ名も日本語でないと通らない。`% Processor Performance` はターボ中に 100 を超えるので、`PDH_FMT_NOCAP100` を付けて読む（付けないと 100 で頭打ちになり、基本クロックしか出ない）。WMI の `Win32_Processor.CurrentClockSpeed` は基本クロック（3600）のまま動かないので使わない。値は `_Total`（全コアの平均）。
+- バーの色は、ETA が青緑、CPU が橙、MEM が桃、GPU が青、VRAM が紫。VRAM・MEM が多いときの警告色も橙系なので、CPU のバーと並ぶと似て見えることがある。
 - CPU 温度は未対応。Windows 標準で管理者権限なしに読める ACPI の温度ゾーン（`\Thermal Zone Information(*)\Temperature`）は、このマザーボードでは 301K（27.85°C）の固定値で、負荷をかけても変わらない。本物の値はカーネルドライバと管理者権限が要る（LibreHardwareMonitor などが常駐していれば、その WMI から読む方法はある）。
 - VRAM は `nvmlDeviceGetMemoryInfo_v2` で取っている（nvidia-smi と同じく予約領域を除く）。v1 だと約 300MB 多く出る。v2 が使えないときだけ v1 にフォールバックする。
 - `/history?max_items=1` は最新の 1 件を返す（ComfyUI の `get_history` は `offset<0` のとき末尾から数える）。WebUI で履歴を消すと Last は「--」になる。
