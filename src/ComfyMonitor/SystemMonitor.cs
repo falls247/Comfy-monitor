@@ -12,8 +12,9 @@ internal readonly record struct SystemSnapshot(double? CpuPercent, ulong MemUsed
 internal readonly record struct CpuTimes(ulong Idle, ulong Kernel, ulong User);
 
 /// <summary>
-/// CPU 使用率は GetSystemTimes の前回との差から、メモリは GlobalMemoryStatusEx から、
-/// 実効クロックはパフォーマンスカウンタ（PDH）の「基本クロック × % Processor Performance」から取る。
+/// CPU 使用率はパフォーマンスカウンタ（PDH）の % Processor Utility（タスクマネージャーと同じ）から、
+/// 実効クロックは PDH の「基本クロック × % Processor Performance」から、メモリは GlobalMemoryStatusEx から取る。
+/// PDH が使えないときの CPU 使用率は、GetSystemTimes の前回との差（% Processor Time 相当）で代わりに出す。
 /// どれも一瞬で終わる同期呼び出しなので、UI スレッドで呼んでよい。
 /// </summary>
 internal sealed class SystemMonitor : IDisposable
@@ -23,6 +24,9 @@ internal sealed class SystemMonitor : IDisposable
     private const uint PdhFmtNoCap100 = 0x00008000; // ターボ中は 100% を超えるので、100 で頭打ちにしない
     private const string FrequencyPath = @"\Processor Information(_Total)\Processor Frequency";
     private const string PerformancePath = @"\Processor Information(_Total)\% Processor Performance";
+    // タスクマネージャーの CPU 使用率。動いていた時間の割合に、クロックの上がり下がり（ターボ・省電力）を掛けたもの。
+    // % Processor Time（時間の割合だけ）だと、ターボ中は低く、省電力中は高く出て、体感と合わない
+    private const string UtilityPath = @"\Processor Information(_Total)\% Processor Utility";
 
     [StructLayout(LayoutKind.Explicit)]
     private struct PdhFmtCounterValue
@@ -50,7 +54,9 @@ internal sealed class SystemMonitor : IDisposable
     private IntPtr _pdhQuery;
     private IntPtr _freqCounter;
     private IntPtr _perfCounter;
+    private IntPtr _utilCounter; // 追加できなかったら Zero（古い Windows には無い）
     private double? _lastGhz;
+    private double? _lastUtility;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct FileTime
@@ -108,8 +114,13 @@ internal sealed class SystemMonitor : IDisposable
                 return;
             }
 
+            if (PdhAddEnglishCounterW(q, UtilityPath, IntPtr.Zero, out _utilCounter) != 0)
+            {
+                _utilCounter = IntPtr.Zero; // 使用率だけは GetSystemTimes で代わりに出せる
+            }
+
             _pdhQuery = q;
-            PdhCollectQueryData(q); // % Processor Performance は 2 回の差で決まるので、1 回目を取っておく
+            PdhCollectQueryData(q); // % Processor Performance と % Processor Utility は 2 回の差で決まるので、1 回目を取っておく
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
@@ -117,12 +128,23 @@ internal sealed class SystemMonitor : IDisposable
         }
     }
 
-    /// <summary>取れなかったときは前回の値を返す（間隔が短すぎると PDH が値を返さないことがある）。</summary>
-    private double? ReadClockGhz()
+    /// <summary>
+    /// PDH の値を読み、_lastGhz と _lastUtility を更新する。取れなかった値は前回のまま
+    /// （間隔が短すぎると PDH が値を返さないことがある）。
+    /// </summary>
+    private void CollectPdh()
     {
         if (_pdhQuery == IntPtr.Zero || PdhCollectQueryData(_pdhQuery) != 0)
         {
-            return _lastGhz;
+            return;
+        }
+
+        // 既定の書式は 100 で頭打ちにする。タスクマネージャーも 100% までしか出さない
+        if (_utilCounter != IntPtr.Zero
+            && PdhGetFormattedCounterValue(_utilCounter, PdhFmtDouble, out _, out var util) == 0 && util.CStatus == 0
+            && ClampPercent(util.DoubleValue) is double u)
+        {
+            _lastUtility = u;
         }
 
         if (PdhGetFormattedCounterValue(_freqCounter, PdhFmtDouble, out _, out var freq) == 0 && freq.CStatus == 0
@@ -131,9 +153,11 @@ internal sealed class SystemMonitor : IDisposable
         {
             _lastGhz = ghz;
         }
-
-        return _lastGhz;
     }
+
+    /// <summary>0〜100 に収める。NaN や無限大なら null。</summary>
+    internal static double? ClampPercent(double value) =>
+        double.IsFinite(value) ? Math.Clamp(value, 0, 100) : null;
 
     /// <summary>
     /// 実効クロック（GHz）。基本クロック（MHz）× % Processor Performance。タスクマネージャーの「速度」と同じ考え方。
@@ -167,11 +191,14 @@ internal sealed class SystemMonitor : IDisposable
             _prev = now;
         }
 
-        double? ghz = ReadClockGhz();
+        CollectPdh();
+        // % Processor Utility が取れていればそれを、無ければ GetSystemTimes の値を出す
+        double? cpuShown = _lastUtility ?? _lastCpu;
+        double? ghz = _lastGhz;
         var mem = new MemoryStatusEx { Length = (uint)Marshal.SizeOf<MemoryStatusEx>() };
         return GlobalMemoryStatusEx(ref mem)
-            ? new SystemSnapshot(_lastCpu, mem.TotalPhys - mem.AvailPhys, mem.TotalPhys, ghz)
-            : new SystemSnapshot(_lastCpu, 0, 0, ghz);
+            ? new SystemSnapshot(cpuShown, mem.TotalPhys - mem.AvailPhys, mem.TotalPhys, ghz)
+            : new SystemSnapshot(cpuShown, 0, 0, ghz);
     }
 
     private static CpuTimes? ReadCpuTimes() =>
