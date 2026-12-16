@@ -117,6 +117,16 @@ internal sealed class OverlayForm : Form
             return;
         }
 
+        // ほかのプログラムや Windows が閉じさせようとしたときの手がかり（終了時の Close() でも WM_CLOSE は来る）
+        const int WM_CLOSE = 0x0010;
+        const int WM_QUERYENDSESSION = 0x0011;
+        const int WM_ENDSESSION = 0x0016;
+        if (m.Msg is WM_CLOSE or WM_QUERYENDSESSION or WM_ENDSESSION)
+        {
+            string name = m.Msg switch { WM_CLOSE => "WM_CLOSE", WM_QUERYENDSESSION => "WM_QUERYENDSESSION", _ => "WM_ENDSESSION" };
+            AppLog.Write($"overlay: {name} wParam=0x{(long)m.WParam:X} lParam=0x{(long)m.LParam:X}");
+        }
+
         base.WndProc(ref m);
     }
 

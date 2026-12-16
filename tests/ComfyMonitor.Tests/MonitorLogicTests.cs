@@ -578,3 +578,16 @@ public class CpuClockTests
         Assert.Null(SystemMonitor.EffectiveGhz(double.NaN, 100));
     }
 }
+
+public class CpuUtilityTests
+{
+    [Fact]
+    public void ClampPercent_CapsAt100LikeTaskManager()
+    {
+        // % Processor Utility はターボ中に 100 を超える（実測 122%）。タスクマネージャーと同じく 100 で止める
+        Assert.Equal(100, SystemMonitor.ClampPercent(122.6));
+        Assert.Equal(54.4, SystemMonitor.ClampPercent(54.4));
+        Assert.Equal(0, SystemMonitor.ClampPercent(-0.1));
+        Assert.Null(SystemMonitor.ClampPercent(double.NaN));
+    }
+}
