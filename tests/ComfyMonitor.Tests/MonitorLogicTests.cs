@@ -505,3 +505,33 @@ public class CoolDownResumeTests
         Assert.Equal("変更なし", TrayAppContext.DescribeChanges(before, before.Clone()));
     }
 }
+
+public class SystemMonitorTests
+{
+    [Fact]
+    public void CpuPercent_FromIdleShareOfKernelPlusUser()
+    {
+        // kernel には idle が含まれる。kernel 差 600 万（うち idle 450 万）+ user 差 400 万 → 1 - 450/1000 = 55%
+        var prev = new CpuTimes(Idle: 10_000_000, Kernel: 20_000_000, User: 5_000_000);
+        var cur = new CpuTimes(Idle: 14_500_000, Kernel: 26_000_000, User: 9_000_000);
+        Assert.Equal(55.0, SystemMonitor.CpuPercent(prev, cur)!.Value, 6);
+    }
+
+    [Fact]
+    public void CpuPercent_NullWhenSampleTooShortOrBackwards()
+    {
+        var prev = new CpuTimes(1_000_000, 2_000_000, 1_000_000);
+        // 続けて呼んだ（差が 100ms 分に満たない）ときは 0% や 100% に振れるので使わない
+        Assert.Null(SystemMonitor.CpuPercent(prev, prev with { Kernel = prev.Kernel + 156_250 }));
+        Assert.Null(SystemMonitor.CpuPercent(prev, prev with { User = 0 }));
+    }
+
+    [Fact]
+    public void NewDisplaySettings_DefaultOnWhenMissing()
+    {
+        // 前の版の settings.json にはキーが無い。更新しても CPU とメモリの行は出る
+        var s = AppSettings.Parse("""{"Port": 8188}""")!;
+        Assert.True(s.ShowCpu);
+        Assert.True(s.ShowMem);
+    }
+}

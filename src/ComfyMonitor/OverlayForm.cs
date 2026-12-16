@@ -82,7 +82,8 @@ internal sealed class OverlayForm : Form
         _slideTimer.Tick += async (_, _) => await AdvanceSlideAsync();
         _bars.TimeConstantMs = BarAnimator.TimeConstantFor(settings.PollIntervalMs);
         _animTimer.Tick += (_, _) => AnimateBars();
-        UpdateView(null, null, null, null, settings.TempWarnC, null, false, DateTimeOffset.Now);
+        UpdateView(null, null, null, null, settings.TempWarnC, null, false, DateTimeOffset.Now,
+            default, settings.ShowCpu, settings.ShowMem);
         Location = InitialLocation(settings, Size);
         KeepOnScreen(); // 保存位置のままだとプレビュー分の高さで画面外にはみ出すことがある
     }
@@ -121,10 +122,11 @@ internal sealed class OverlayForm : Form
     /// <param name="coolThresholdC">冷却完了の通知が ON なら、そのしきい値（°C）。OFF なら null。</param>
     /// <param name="coolWaiting">キュー完了後、冷却を待っている最中なら true。</param>
     /// <param name="now">キューが空のときに「完了から何分経ったか」を出すための現在時刻。</param>
+    /// <param name="sys">CPU とメモリの値。<paramref name="showCpu"/> / <paramref name="showMem"/> が false の行は出さない。</param>
     public void UpdateView(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu, int tempWarnC, int? coolThresholdC,
-        bool coolWaiting, DateTimeOffset now)
+        bool coolWaiting, DateTimeOffset now, SystemSnapshot sys, bool showCpu, bool showMem)
     {
-        var rows = new List<Row>(6);
+        var rows = new List<Row>(8);
 
         rows.Add(queue is int q
             ? new Row($"ComfyUI  Queue: {q}", q > 0 ? Color.LightSkyBlue : Normal, null, default)
@@ -146,6 +148,27 @@ internal sealed class OverlayForm : Form
         else
         {
             rows.Add(new Row("ETA  : --", Dim, null, default));
+        }
+
+        // CPU とメモリは GPU の行の上に出す
+        if (showCpu)
+        {
+            _bars.SetTarget("cpu", (sys.CpuPercent ?? 0) / 100.0);
+            rows.Add(sys.CpuPercent is double cpu
+                ? new Row($"CPU  : {cpu,3:0}%", Normal, "cpu", Color.FromArgb(30, 120, 90))
+                : new Row("CPU  : --", Dim, null, default));
+        }
+
+        if (showMem)
+        {
+            _bars.SetTarget("mem", sys.MemPercent / 100.0);
+            rows.Add(sys.MemTotal > 0
+                ? new Row(
+                    $"MEM  : {Format.Gb(sys.MemUsed)} / {Format.Gb(sys.MemTotal)} GB ({sys.MemPercent:0}%)",
+                    sys.MemPercent >= 90 ? Warn : Normal,
+                    "mem",
+                    sys.MemPercent >= 90 ? Color.FromArgb(150, 90, 20) : Color.FromArgb(40, 105, 120))
+                : new Row("MEM  : N/A", Dim, null, default));
         }
 
         if (gpu is GpuSnapshot g)
