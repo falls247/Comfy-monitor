@@ -497,24 +497,32 @@ internal sealed class OverlayForm : Form
             return;
         }
 
-        using var frame = new Bitmap(ClientSize.Width, ClientSize.Height, PixelFormat.Format32bppArgb);
-        using (var g = Graphics.FromImage(frame))
+        using var frame = RenderFrame();
+        LayeredWindow.Update(this, frame);
+    }
+
+    /// <summary>画面に出す 1 フレームを 32bit ARGB で描く。表示状態に関係なく描ける（README 用の画像もこれで作る）。</summary>
+    internal Bitmap RenderFrame()
+    {
+        var frame = new Bitmap(ClientSize.Width, ClientSize.Height, PixelFormat.Format32bppArgb);
+        using var g = Graphics.FromImage(frame);
+        DrawRows(g, frame.Size);
+        if (_previewEnabled)
         {
-            DrawRows(g, frame.Size);
-            if (_previewEnabled)
+            var box = PreviewBox;
+            if (box.Width > 0 && box.Height > 0)
             {
-                var box = PreviewBox;
-                if (box.Width > 0 && box.Height > 0)
-                {
-                    EnsurePreviewLayer(box.Size);
-                    g.CompositingMode = CompositingMode.SourceCopy; // 不透明のまま貼る
-                    g.DrawImageUnscaled(_previewLayer!, box.Location);
-                }
+                EnsurePreviewLayer(box.Size);
+                g.CompositingMode = CompositingMode.SourceCopy; // 不透明のまま貼る
+                g.DrawImageUnscaled(_previewLayer!, box.Location);
             }
         }
 
-        LayeredWindow.Update(this, frame);
+        return frame;
     }
+
+    /// <summary>バーのアニメーションを止めて、目標値に揃える。</summary>
+    internal void SettleBars() => _bars.Step(double.MaxValue);
 
     private void DrawRows(Graphics g, Size size)
     {

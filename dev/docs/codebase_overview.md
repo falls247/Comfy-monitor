@@ -52,6 +52,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `LifecycleLog.cs` | 起動（`launch`：版・親プロセス・引数）、未処理の例外、Windows からの終了要求、プロセスの終了を記録する。UI スレッドの例外はダイアログを出さずにログに書いて動き続ける |
 | `Format.cs` | 表示用の文字列を整形する（オーバーレイ、ツールチップ、通知で共用） |
 | `tests/ComfyMonitor.Tests/` | xUnit のテスト |
+| `assets/` | README に載せるオーバーレイの画像（作り方は改修レシピ） |
 
 ## 4. 処理の流れ
 1. `TrayAppContext` のコンストラクタで `_timer`（`PollIntervalMs` ごと）を開始し、1 回目の `PollAsync` をすぐ実行する。
@@ -84,6 +85,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | 設定項目を足す | `AppSettings`（範囲の補正は `Normalize`）→ 使う場所 → 状態を持つもの（タイマー・表示・接続）なら `TrayAppContext.ApplySettings` にも反映処理を足す | 既存の settings.json にキーが無い場合は既定値になる。`CopyFrom` はリフレクションで全項目を写すので、写す処理を足す必要はない |
 | 通知の条件を変える | `QueueTracker.Update` | `QueueTrackerTests` を直す |
 | 複数 GPU に対応する | `NvmlGpuMonitor` で `nvmlDeviceGetCount` を使い、snapshot を配列にする | 今はオーバーレイが 4 行固定 |
+| README の画像を作り直す | 一時的なテストで `OverlayForm` を作り、`UpdateView` に見本の値を渡す → `SettleBars` → `RenderFrame` を暗い背景に重ねて `assets/overlay.png` / `assets/overlay-preview.png` に保存する | 画面を撮ると、半透明の行の後ろにある画面や、生成した画像が写り込む。そのためアプリの描画処理で描く。プレビューの画像は見本のグラデーションにする。一時テストはコミットしない。STA のスレッドで動かす |
 | ComfyUI の API が変わった | `ComfyClient` / `HistoryParser` | 実際の応答を `HistoryParserTests` に追加する |
 
 ## 7. テスト対応表
