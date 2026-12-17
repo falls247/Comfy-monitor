@@ -18,6 +18,7 @@ dotnet test tests/ComfyMonitor.Tests --filter "FullyQualifiedName~QueueTrackerTe
 dotnet run --project src/ComfyMonitor                      # デバッグ実行
 dotnet run --project src/ComfyMonitor -- --startup         # 自動起動と同じ動き（トレイに格納したまま）
 dotnet publish src/ComfyMonitor -c Release -p:PublishSingleFile=true -o publish        # 単一の exe を publish\ に出す
+.\build.bat                                                # テスト → publish を一括で行う（notest でテストを飛ばす）
 ```
 
 - Lint（静的チェック）の仕組みは入れていない。ビルド時の警告ゼロを保つ。
@@ -44,6 +45,7 @@ HistoryParser・QueueTracker・EtaEstimator・BarAnimator・PreviewPlaylist（�
 - history の outputs には、途中の PreviewImage が出す `type=temp` の画像も入る。プレビューは `output` を優先する。
 - プレビュー画像は、ユーザーがすぐ削除することを前提にしている。ファイルはロックしない。切り替える前に `HEAD /view` で存在を確かめ、404 なら外す。応答が無い・通信に失敗した（null）ときは外さない。
 - 冷却完了の通知（`CoolDownTracker`）は、完了の通知と同じポーリングで起きたら 1 回にまとめる（続けて出すと、後の通知で前の通知が消える）。
+- 位置の補正（`KeepOnScreen`）で収める画面は窓の左上で決める。窓の大部分が重なる画面で決めると、下に別のモニターがある構成で、伸びた窓が下のモニターへ移る。最小表示（`DisplayMode`）でマウスを乗せたときは、本体の窓を広げて足す（別窓は出さない。CPU・MEM は重ねない）。広げる向きは本体のあるモニターの中に収まる側で、広げている間の位置は保存しない。
 - 自動起動は、HKCU の Run キーに `"<exe>" --startup` を登録する。`--startup` 付きのときはオーバーレイを出さない。
 - settings.json は `SettingsWatcher` で監視していて、外部で編集すると `ApplySettings` ですぐに反映する。アプリ自身の保存は `AppSettings.LastWrittenJson` と比べて無視する。状態を持つ設定項目（タイマー・表示・接続先）を足したら、`ApplySettings` にも反映処理を足す。
 - 設定は `%APPDATA%\ComfyMonitor\settings.json`、ログは `%APPDATA%\ComfyMonitor\monitor.log`。通知の不具合は、まずログの `queue 1 -> 0` と `notify:` を確かめる。

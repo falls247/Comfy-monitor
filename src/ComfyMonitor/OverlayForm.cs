@@ -25,20 +25,42 @@ internal sealed class OverlayForm : Form
 
     private const float BaseFontSize = 10f;
     private const int RowChars = 30; // 等幅フォントで幅を固定し、値の変化で窓が伸び縮みしないようにする
-    internal const double MinScale = 0.6;
+    internal const double MinScale = 0.5; // 標準（1.0）の半分。タスクバーの高さに収まるように
     internal const double MaxScale = 3.0;
 
     /// <summary>
     /// 1 行分の表示内容。BarKey が null の行はバーを描かない。バーの長さは _bars が滑らかに追従させる。
     /// GradientBar が true の行は、BarColor を使わず、表示中の長さに応じて青→赤のグラデーション色で塗る。
     /// </summary>
-    private readonly record struct Row(string Text, Color TextColor, string? BarKey, Color BarColor, bool GradientBar = false);
+    private readonly record struct Row(string Text, Color TextColor, string? BarKey, Color BarColor, bool GradientBar = false,
+        OverlayRows Kind = OverlayRows.None);
 
+    // _built は全種類の行。そこから本体に出す行（_rows）と、最小表示中にマウスを乗せたとき足す行（_extraRows）を選ぶ
+    private Row[] _built = [];
     private Row[] _rows = [];
+    private Row[] _extraRows = []; // 選択項目のうち最小表示に無いもの（CPU・MEM は重ねて出さない）
+    private OverlayRows _selected = OverlayRows.Text | OverlayRows.Preview; // 「表示する項目」のチェック
+    private DisplayMode _mode;
+
+    // 最小表示中のマウスオーバー。乗せてから _hoverDelayMs 経ったら、本体を広げて選択項目を足し、外れたら元に戻す。
+    // 外れたことは MouseLeave に頼らず、カーソルの位置を見て判定する（ドラッグ中などに MouseLeave が来ないことがあるため）
+    private readonly System.Windows.Forms.Timer _hoverTimer = new() { Interval = 50 };
+    private readonly System.Diagnostics.Stopwatch _hoverClock = new();
+    private int _hoverDelayMs;
+    private bool _expanded;          // マウスオーバーで広げている間 true
+    private bool _expandUp;          // 上へ広げたか（タスクバーの上なら上）。上なら足す行とプレビューを上に置く
+    private Rectangle _compactBounds; // 広げる前の位置と大きさ（戻すとき・広げた大きさが変わったときの基準）
+
+    // ダブルクリックの判定用（1 回目の押下でドラッグに入るので、自前で判定する）
+    private long _lastDownMs = -1_000_000;
+    private Point _lastDownPos;
+    private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
 
     // バーの色。ETA（青緑）・GPU（青）・VRAM（紫）と見分けられる色にする
     private static readonly Color CpuBarColor = Color.FromArgb(160, 95, 25);  // 橙
     private static readonly Color MemBarColor = Color.FromArgb(150, 50, 110); // 桃
+    private static readonly Color DiskBarColor = Color.FromArgb(45, 120, 60); // 緑（タスクマネージャーのディスクに合わせる）
+    private static readonly Color NetBarColor = Color.FromArgb(130, 105, 30); // 黄土
     private int _tempBarMinC;
     private int _tempBarMaxC;
     private double _opacity; // 行部分の不透明度（MinOpacity〜1.0）。Alt+ホイールで変わる。プレビューは常に不透明
@@ -54,6 +76,9 @@ internal sealed class OverlayForm : Form
 
     // プレビュー。画像はユーザーがいつ削除してもおかしくないので、切り替えの直前に存在を確かめ、消えていれば外す
     private readonly System.Windows.Forms.Timer _slideTimer = new();
+
+    // 画面構成が変わった後、落ち着いてから位置を確かめるための 1 回だけのタイマー（WM_DISPLAYCHANGE で起こす）
+    private readonly System.Windows.Forms.Timer _displayTimer = new() { Interval = 1000 };
     private readonly PreviewPlaylist<PreviewItem> _playlist = new();
     private Func<ImageRef, Task<bool?>>? _imageExists;
     private bool _checkingSlide;
@@ -67,6 +92,9 @@ internal sealed class OverlayForm : Form
     public event EventHandler<Point>? LocationCommitted;
     public event EventHandler<double>? ScaleCommitted;
     public event EventHandler<double>? OpacityCommitted;
+
+    /// <summary>オーバーレイをダブルクリックした（表示モードの切り替え。保存は受け取る側が行う）。</summary>
+    public event EventHandler? DisplayModeToggleRequested;
 
     public OverlayForm(AppSettings settings, ContextMenuStrip menu)
     {
@@ -82,10 +110,14 @@ internal sealed class OverlayForm : Form
         _tempBarMaxC = settings.TempBarMaxC;
         _font = MakeFont(_scale);
         _previewEnabled = settings.PreviewEnabled;
+        _mode = OverlayMode.Parse(settings.DisplayMode);
+        _hoverDelayMs = settings.HoverDelayMs;
+        _hoverTimer.Tick += (_, _) => TrackHover();
         _slideTimer.Interval = (int)Math.Round(settings.PreviewIntervalSec * 1000);
         _slideTimer.Tick += async (_, _) => await AdvanceSlideAsync();
         _bars.TimeConstantMs = BarAnimator.TimeConstantFor(settings.PollIntervalMs);
         _animTimer.Tick += (_, _) => AnimateBars();
+        _displayTimer.Tick += (_, _) => OnDisplayChanged();
         UpdateView(null, null, null, null, settings.TempWarnC, null, false, DateTimeOffset.Now,
             default, settings.GetVisibleRows());
         Location = InitialLocation(settings, Size);
@@ -117,6 +149,15 @@ internal sealed class OverlayForm : Form
             return;
         }
 
+        // モニターの抜き差し・解像度や配置の変更。外したモニターの座標に取り残されると、表示しても見えなくなる。
+        // 変更直後は Windows がウィンドウを並べ直している途中で、通知も続けて来るので、落ち着いてから位置を確かめる
+        const int WM_DISPLAYCHANGE = 0x007E;
+        if (m.Msg == WM_DISPLAYCHANGE)
+        {
+            _displayTimer.Stop();
+            _displayTimer.Start();
+        }
+
         // ほかのプログラムや Windows が閉じさせようとしたときの手がかり（終了時の Close() でも WM_CLOSE は来る）
         const int WM_CLOSE = 0x0010;
         const int WM_QUERYENDSESSION = 0x0011;
@@ -137,60 +178,65 @@ internal sealed class OverlayForm : Form
     /// <param name="coolWaiting">キュー完了後、冷却を待っている最中なら true。</param>
     /// <param name="now">キューが空のときに「完了から何分経ったか」を出すための現在時刻。</param>
     /// <param name="sys">CPU とメモリの値。</param>
-    /// <param name="visible">出す行。全部オフなら ComfyUI の行だけ出す（<see cref="OverlayRowSet.Effective"/>）。</param>
+    /// <param name="io">ディスクと通信量。Disks は表示するディスクだけに絞ってから渡す。</param>
+    /// <param name="visible">「表示する項目」のチェック。実際に出す行は表示モードで決まる（<see cref="OverlayMode.MainRows"/>）。</param>
     public void UpdateView(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu, int tempWarnC, int? coolThresholdC,
-        bool coolWaiting, DateTimeOffset now, SystemSnapshot sys, OverlayRows visible)
+        bool coolWaiting, DateTimeOffset now, SystemSnapshot sys, OverlayRows visible, IoSnapshot? io = null)
     {
-        visible = OverlayRowSet.Effective(visible);
+        // 行はモードやチェックに関係なく全種類を作り、出す行は RefreshRowSets で選ぶ
+        // （モードを切り替えたとき、次のポーリングを待たずに出し直せるように）
+        _selected = visible;
+        const OverlayRows build = OverlayRows.Text;
         var rows = new List<Row>(8);
+        void Add(OverlayRows kind, Row row) => rows.Add(row with { Kind = kind });
 
-        if (visible.HasFlag(OverlayRows.Queue))
+        if (build.HasFlag(OverlayRows.Queue))
         {
-            rows.Add(queue is int q
+            Add(OverlayRows.Queue, queue is int q
                 ? new Row($"ComfyUI  Queue: {q}", q > 0 ? Color.LightSkyBlue : Normal, null, default)
                 : new Row("ComfyUI: 未接続", Dim, null, default));
         }
 
-        if (visible.HasFlag(OverlayRows.Last))
+        if (build.HasFlag(OverlayRows.Last))
         {
-            rows.Add(new Row($"Last : {Format.LastRun(last)}", last?.Status == "error" ? Danger : Normal, null, default));
+            Add(OverlayRows.Last, new Row($"Last : {Format.LastRun(last)}", last?.Status == "error" ? Danger : Normal, null, default));
         }
 
         // バーの目標値は、行を出さないときも更新する（表示に戻したとき、古い長さから伸び縮みしないように）
         // ETA の行のバーは、実行中の 1 件の推定進み具合。キューが空なら 0 に戻す
         _bars.SetTarget("eta", eta?.CurrentProgress ?? 0);
-        if (visible.HasFlag(OverlayRows.Eta))
+        if (build.HasFlag(OverlayRows.Eta))
         {
             if (eta is not null)
             {
-                rows.Add(new Row($"ETA  : {Format.Eta(eta)}", Color.LightSkyBlue, "eta", Color.FromArgb(25, 95, 120)));
+                Add(OverlayRows.Eta, new Row($"ETA  : {Format.Eta(eta)}", Color.LightSkyBlue, "eta", Color.FromArgb(25, 95, 120)));
             }
             else if (queue == 0 && last?.EndedAt is DateTimeOffset ended)
             {
                 // キューが空なら、最後のプロンプトが終わってからの経過時間を出す（GPU を休ませた時間の目安）
-                rows.Add(new Row($"ETA  : {Format.SinceFinished(ended, now)}", Normal, null, default));
+                Add(OverlayRows.Eta, new Row($"ETA  : {Format.SinceFinished(ended, now)}", Normal, null, default));
             }
             else
             {
-                rows.Add(new Row("ETA  : --", Dim, null, default));
+                Add(OverlayRows.Eta, new Row("ETA  : --", Dim, null, default));
             }
         }
 
         // CPU とメモリは GPU の行の上に出す
         _bars.SetTarget("cpu", (sys.CpuPercent ?? 0) / 100.0);
-        if (visible.HasFlag(OverlayRows.Cpu))
+        if (build.HasFlag(OverlayRows.Cpu))
         {
             // クロックは使用率の後ろに出す（例：「CPU  :  12%  4.6 GHz」）。取れなければ使用率だけ
             string clock = sys.CpuGhz is double ghz ? $"  {ghz:0.0} GHz" : "";
-            rows.Add(sys.CpuPercent is double cpu
+            Add(OverlayRows.Cpu, sys.CpuPercent is double cpu
                 ? new Row($"CPU  : {cpu,3:0}%{clock}", Normal, "cpu", CpuBarColor)
                 : new Row("CPU  : --", Dim, null, default));
         }
 
         _bars.SetTarget("mem", sys.MemPercent / 100.0);
-        if (visible.HasFlag(OverlayRows.Mem))
+        if (build.HasFlag(OverlayRows.Mem))
         {
-            rows.Add(sys.MemTotal > 0
+            Add(OverlayRows.Mem, sys.MemTotal > 0
                 ? new Row(
                     $"MEM  : {Format.Gb(sys.MemUsed)} / {Format.Gb(sys.MemTotal)} GB ({sys.MemPercent:0}%)",
                     sys.MemPercent >= 90 ? Warn : Normal,
@@ -206,16 +252,16 @@ internal sealed class OverlayForm : Form
             _bars.SetTarget("temp", TempFraction(g.TempC, _tempBarMinC, _tempBarMaxC));
         }
 
-        if (visible.HasFlag(OverlayRows.Gpu))
+        if (build.HasFlag(OverlayRows.Gpu))
         {
-            rows.Add(gpu is GpuSnapshot gu
+            Add(OverlayRows.Gpu, gpu is GpuSnapshot gu
                 ? new Row($"GPU  : {gu.UtilPercent,3}%", Normal, "gpu", Color.FromArgb(30, 90, 160))
                 : new Row("GPU  : N/A", Dim, null, default));
         }
 
-        if (visible.HasFlag(OverlayRows.Vram))
+        if (build.HasFlag(OverlayRows.Vram))
         {
-            rows.Add(gpu is GpuSnapshot gv
+            Add(OverlayRows.Vram, gpu is GpuSnapshot gv
                 ? new Row(
                     $"VRAM : {Format.Gb(gv.MemUsed)} / {Format.Gb(gv.MemTotal)} GB ({gv.MemPercent:0}%)",
                     gv.MemPercent >= 95 ? Warn : Normal,
@@ -224,22 +270,45 @@ internal sealed class OverlayForm : Form
                 : new Row("VRAM : N/A", Dim, null, default));
         }
 
-        if (visible.HasFlag(OverlayRows.Temp))
+        if (build.HasFlag(OverlayRows.Temp))
         {
             if (gpu is GpuSnapshot gt)
             {
                 Color tc = TempColor(gt.TempC, tempWarnC);
                 // 通知する温度は常に出す（設定を変えたことが画面で分かるように）。待っている間は「冷却待ち」にする
                 string cooling = coolThresholdC is int c ? (coolWaiting ? $"  冷却待ち <{c}°C" : $"  通知 <{c}°C") : "";
-                rows.Add(new Row($"Temp : {gt.TempC,3}°C{cooling}", tc, "temp", default, GradientBar: true));
+                Add(OverlayRows.Temp, new Row($"Temp : {gt.TempC,3}°C{cooling}", tc, "temp", default, GradientBar: true));
             }
             else
             {
-                rows.Add(new Row("Temp : N/A", Dim, null, default));
+                Add(OverlayRows.Temp, new Row("Temp : N/A", Dim, null, default));
             }
         }
 
-        _rows = [.. rows];
+        // ディスクと通信量は最後に置く（行が増えても、上の行の位置が変わらないように）
+        foreach (var d in io?.Disks ?? [])
+        {
+            string key = "disk:" + d.Key;
+            _bars.SetTarget(key, d.ActivePercent / 100.0);
+            string label = d.Label.Length > 6 ? d.Label[..6] : d.Label;
+            Add(OverlayRows.Disk, new Row(
+                $"{label,-6}{d.ActivePercent,3:0}%  R {Format.Rate(d.ReadBps),5} W {Format.Rate(d.WriteBps),5}",
+                Normal, key, DiskBarColor));
+        }
+
+        if (io?.Net is NetSample n)
+        {
+            _bars.SetTarget("net", n.Fraction);
+            Add(OverlayRows.Net, new Row($"NET  : ↓{Format.Rate(n.RxBps),5}  ↑{Format.Rate(n.TxBps),5}", Normal, "net", NetBarColor));
+        }
+        else
+        {
+            _bars.SetTarget("net", 0);
+            Add(OverlayRows.Net, new Row("NET  : --", Dim, null, default));
+        }
+
+        _built = [.. rows];
+        RefreshRowSets();
         ApplyLayout();
         if (_bars.IsAnimating && !_animTimer.Enabled)
         {
@@ -450,31 +519,76 @@ internal sealed class OverlayForm : Form
 
     private int RowHeight => _font.Height + (int)Math.Round(4 * _scale);
 
-    private int RowsBottom => Pad + _rows.Length * RowHeight - Gap;
+    /// <summary>本体にプレビューを出すか。最小表示のときは出さない（マウスを乗せて広げたときは出す）。</summary>
+    private bool MainPreview => _previewEnabled && _mode == DisplayMode.Selected;
 
-    private Rectangle PreviewBox
+    /// <summary>広げると何か増えるか。選択項目が CPU・MEM だけ（プレビューも無し）なら広げない。</summary>
+    private bool CanExpand => _extraRows.Length > 0 || _previewEnabled;
+
+    /// <summary>
+    /// 今描く行。上へ広げたときは、足す行を上に、最小表示の行（CPU・MEM）を下に置く。
+    /// 最小表示の行が元の位置から動かないので、乗せているマウスの下の表示が変わらない。
+    /// </summary>
+    private Row[] CurrentRows => !_expanded ? _rows : _expandUp ? [.. _extraRows, .. _rows] : [.. _rows, .. _extraRows];
+
+    private bool CurrentPreview => _expanded ? _previewEnabled : MainPreview;
+
+    private bool PreviewOnTop => _expanded && _expandUp;
+
+    private Rectangle PreviewBox(int rowCount, Size size, bool onTop)
     {
-        get
+        int side = size.Width - Pad * 2;
+        if (onTop)
         {
-            int top = RowsBottom + Pad;
-            return new Rectangle(Pad, top, ClientSize.Width - Pad * 2, ClientSize.Height - top - Pad);
+            return new Rectangle(Pad, Pad, side, side);
         }
+
+        int top = Pad + rowCount * RowHeight - Gap + Pad;
+        return new Rectangle(Pad, top, side, size.Height - top - Pad);
     }
 
-    private void ApplyLayout()
+    private Size SizeFor(int rowCount, bool preview)
     {
         int textWidth = TextRenderer.MeasureText(new string('0', RowChars), _font).Width;
-        int height = RowHeight * _rows.Length + Pad * 2 - (int)Math.Round(2 * _scale);
-        if (_previewEnabled)
+        int height = RowHeight * rowCount + Pad * 2 - (int)Math.Round(2 * _scale);
+        if (preview)
         {
             height += textWidth + Pad; // 行と同じ幅の正方形の枠
         }
 
-        var size = new Size(textWidth + Pad * 2, height);
+        return new Size(textWidth + Pad * 2, height);
+    }
+
+    /// <summary>_built から、本体の行と、広げたとき足す行を選び直す。</summary>
+    private void RefreshRowSets()
+    {
+        var main = OverlayMode.MainRows(_mode, _selected);
+        var extra = OverlayRowSet.Effective(_selected) & ~OverlayMode.CompactRows;
+        _rows = [.. _built.Where(r => main.HasFlag(r.Kind))];
+        _extraRows = _mode == DisplayMode.Compact ? [.. _built.Where(r => extra.HasFlag(r.Kind))] : [];
+    }
+
+    private void ApplyLayout()
+    {
+        if (_expanded && !CanExpand)
+        {
+            Collapse(); // 広げている間に、足す項目のチェックが全部外れた
+            return;
+        }
+
+        var size = SizeFor(CurrentRows.Length, CurrentPreview);
         if (ClientSize != size)
         {
             ClientSize = size;
             _previewDirty = true;
+        }
+
+        if (_expanded)
+        {
+            // 広げている間に行の数が変わっても、最小表示の部分を元の位置に保つ（位置は保存しない）
+            var (top, up) = OverlayMode.Expand(_compactBounds, size.Height, Screen.FromPoint(_compactBounds.Location).Bounds);
+            _expandUp = up;
+            Location = new Point(_compactBounds.Left, top);
         }
     }
 
@@ -486,7 +600,39 @@ internal sealed class OverlayForm : Form
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
+        if (Visible)
+        {
+            KeepOnScreen(); // 隠している間にモニターが変わっていても、表示したら必ず画面の中に出す
+        }
+        else
+        {
+            Collapse();
+        }
+
         Render(); // 非表示の間は描画していないので、表示した時に最新の状態を描く
+    }
+
+    private void OnDisplayChanged()
+    {
+        _displayTimer.Stop();
+        var before = Location;
+        KeepOnScreen();
+        AppLog.Write(before == Location
+            ? $"overlay: 画面構成か DPI が変わった（位置 {Location.X},{Location.Y} のまま）"
+            : $"overlay: 画面構成か DPI が変わったので画面内へ移した（{before.X},{before.Y} -> {Location.X},{Location.Y}）");
+        Render();
+    }
+
+    // DPI の違うモニターへ移ると、WinForms が Windows の提案する大きさへウィンドウを変える。
+    // レイヤードウィンドウの大きさは自前のレイアウトで決めるので、元に戻してから画面内に収める
+    // 位置の補正はここでは行わず、少し待ってから行う（移動するとまた DPI が変わり、通知が入れ子になるため）
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        ApplyLayout();
+        Render();
+        _displayTimer.Stop();
+        _displayTimer.Start();
     }
 
     /// <summary>全体を 32bit ARGB のビットマップに描き、UpdateLayeredWindow で画面に出す。</summary>
@@ -502,14 +648,16 @@ internal sealed class OverlayForm : Form
     }
 
     /// <summary>画面に出す 1 フレームを 32bit ARGB で描く。表示状態に関係なく描ける（README 用の画像もこれで作る）。</summary>
-    internal Bitmap RenderFrame()
+    internal Bitmap RenderFrame() => RenderFrame(CurrentRows, CurrentPreview, PreviewOnTop, ClientSize);
+
+    private Bitmap RenderFrame(Row[] rows, bool preview, bool previewOnTop, Size size)
     {
-        var frame = new Bitmap(ClientSize.Width, ClientSize.Height, PixelFormat.Format32bppArgb);
+        var frame = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(frame);
-        DrawRows(g, frame.Size);
-        if (_previewEnabled)
+        var box = PreviewBox(rows.Length, size, previewOnTop);
+        DrawRows(g, frame.Size, rows, preview && previewOnTop ? box.Bottom : 0);
+        if (preview)
         {
-            var box = PreviewBox;
             if (box.Width > 0 && box.Height > 0)
             {
                 EnsurePreviewLayer(box.Size);
@@ -524,7 +672,8 @@ internal sealed class OverlayForm : Form
     /// <summary>バーのアニメーションを止めて、目標値に揃える。</summary>
     internal void SettleBars() => _bars.Step(double.MaxValue);
 
-    private void DrawRows(Graphics g, Size size)
+    /// <param name="offsetY">行を描き始める位置のずれ（プレビューを上に置いたとき、その下から描く）。</param>
+    private void DrawRows(Graphics g, Size size, Row[] rows, int offsetY)
     {
         // 塗りは SourceCopy にする。半透明の上に半透明を重ねると、α値が足し合わされて濃くなるため
         g.CompositingMode = CompositingMode.SourceCopy;
@@ -536,10 +685,10 @@ internal sealed class OverlayForm : Form
         int gap = Gap;
 
         using var track = new SolidBrush(Color.FromArgb(alpha, BarTrack));
-        for (int i = 0; i < _rows.Length; i++)
+        for (int i = 0; i < rows.Length; i++)
         {
-            var row = _rows[i];
-            var rect = new Rectangle(pad, pad + i * rowH, barW, rowH - gap);
+            var row = rows[i];
+            var rect = new Rectangle(pad, offsetY + pad + i * rowH, barW, rowH - gap);
             if (row.BarKey is string key)
             {
                 g.FillRectangle(track, rect);
@@ -561,10 +710,10 @@ internal sealed class OverlayForm : Form
             LineAlignment = StringAlignment.Center,
             FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces,
         };
-        for (int i = 0; i < _rows.Length; i++)
+        for (int i = 0; i < rows.Length; i++)
         {
-            var row = _rows[i];
-            var rect = new RectangleF(pad + gap * 2, pad + i * rowH, barW - gap * 2, rowH - gap);
+            var row = rows[i];
+            var rect = new RectangleF(pad + gap * 2, offsetY + pad + i * rowH, barW - gap * 2, rowH - gap);
             using var brush = new SolidBrush(row.TextColor);
             g.DrawString(row.Text, _font, brush, rect, sf);
         }
@@ -676,10 +825,17 @@ internal sealed class OverlayForm : Form
     /// <summary>
     /// 拡大などで画面外にはみ出したら、画面の中へ押し戻す。
     /// 作業領域ではなく画面全体に収めるので、タスクバーの上に重ねて置ける（隠れないようにするのは <see cref="TopmostKeeper"/>）。
+    /// 収める画面は左上の位置で決める（無ければ一番近い画面）。窓の大部分が重なる画面で決めると、下に別のモニターが
+    /// あるとき、タスクバーの上から下へ伸びた窓が下のモニターへ移ってしまう（実機で確認した）。
     /// </summary>
     private void KeepOnScreen()
     {
-        var p = ClampIntoArea(Bounds, Screen.FromControl(this).Bounds);
+        if (_expanded)
+        {
+            return; // 広げている間の位置は Expand が画面内に決める。戻したときの位置を保存し直さない
+        }
+
+        var p = ClampIntoArea(Bounds, Screen.FromPoint(Location).Bounds);
         if (p != Location)
         {
             Location = p;
@@ -724,12 +880,113 @@ internal sealed class OverlayForm : Form
             return;
         }
 
+        Collapse(); // ドラッグは元の大きさで行う（離した後、乗せたままなら広げ直す）
+        long nowMs = _clock.ElapsedMilliseconds;
+        var pos = Cursor.Position;
+        if (OverlayMode.IsDoubleClick(_lastDownMs, _lastDownPos, nowMs, pos, SystemInformation.DoubleClickTime,
+                SystemInformation.DoubleClickSize))
+        {
+            _lastDownMs = -1_000_000; // 3 回目を次のダブルクリックの 1 回目にしない
+            DisplayModeToggleRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
+        _lastDownMs = nowMs;
+        _lastDownPos = pos;
         Activate(); // Ctrl+ホイールを受け取れるよう前面化する
         const int WM_NCLBUTTONDOWN = 0xA1;
         const int HTCAPTION = 0x2;
         ReleaseCapture();
         SendMessage(Handle, WM_NCLBUTTONDOWN, HTCAPTION, IntPtr.Zero); // ドラッグ終了まで戻らない
         LocationCommitted?.Invoke(this, Location);
+        _hoverClock.Restart(); // 離した後も乗せたままなら、また待ってから広げる
+    }
+
+    // ---- 表示モードとマウスオーバー ----
+
+    public void SetDisplayMode(DisplayMode mode)
+    {
+        if (mode == _mode)
+        {
+            return;
+        }
+
+        Collapse(); // マウスオーバーで広げた分を戻してから切り替える
+        var before = Bounds;
+        var screen = Screen.FromRectangle(before).Bounds; // 大きさを変える前の画面（伸ばした後だと隣のモニターになることがある）
+        _mode = mode;
+        _hoverTimer.Stop();
+        RefreshRowSets();
+        ApplyLayout();
+        var p = OverlayMode.AnchorResize(before, Size, screen);
+        if (p != Location)
+        {
+            Location = p;
+            LocationCommitted?.Invoke(this, Location);
+        }
+
+        Render();
+        if (mode == DisplayMode.Compact && Visible && Bounds.Contains(Cursor.Position))
+        {
+            StartHover(); // ダブルクリックで最小表示にした直後も、乗せたままなら広げる
+        }
+    }
+
+    public void SetHoverDelay(int ms) => _hoverDelayMs = ms;
+
+    protected override void OnMouseEnter(EventArgs e)
+    {
+        base.OnMouseEnter(e);
+        if (_mode == DisplayMode.Compact && !_hoverTimer.Enabled)
+        {
+            StartHover();
+        }
+    }
+
+    private void StartHover()
+    {
+        _hoverClock.Restart();
+        _hoverTimer.Start();
+    }
+
+    private void TrackHover()
+    {
+        if (_mode != DisplayMode.Compact || !Visible || IsDisposed || !Bounds.Contains(Cursor.Position))
+        {
+            _hoverTimer.Stop();
+            Collapse();
+            return;
+        }
+
+        if (MouseButtons != MouseButtons.None)
+        {
+            _hoverClock.Restart(); // 押している間（ドラッグなど）は広げない
+            return;
+        }
+
+        if (!_expanded && CanExpand && _hoverClock.ElapsedMilliseconds >= _hoverDelayMs)
+        {
+            _compactBounds = Bounds;
+            _expanded = true;
+            _previewDirty = true;
+            ApplyLayout();
+            Render();
+        }
+    }
+
+    /// <summary>広げた表示を元の大きさ・位置に戻す。広げていなければ何もしない。</summary>
+    private void Collapse()
+    {
+        if (!_expanded)
+        {
+            return;
+        }
+
+        _expanded = false;
+        _previewDirty = true;
+        ApplyLayout();
+        Location = _compactBounds.Location;
+        Render();
     }
 
     // タスクバーも TopMost なので、タスクバーが前に出るとオーバーレイがその下に隠れる。ハンドルができたら見張りを始める
@@ -748,6 +1005,8 @@ internal sealed class OverlayForm : Form
             _topmostKeeper?.Dispose();
             _slideTimer.Dispose();
             _animTimer.Dispose();
+            _displayTimer.Dispose();
+            _hoverTimer.Dispose();
             _playlist.Dispose();
             _previewLayer?.Dispose();
             _font.Dispose();

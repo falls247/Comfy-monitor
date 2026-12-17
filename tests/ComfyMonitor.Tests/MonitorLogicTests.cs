@@ -116,7 +116,7 @@ public class OverlayScaleTests
     [InlineData(1.0, 120, 1.1)]
     [InlineData(1.0, -120, 0.91)]
     [InlineData(2.9, 240, 3.0)]   // 上限で止まる
-    [InlineData(0.62, -120, 0.6)] // 下限で止まる
+    [InlineData(0.52, -120, 0.5)] // 下限（標準の半分）で止まる
     public void NextScale_StepsAndClamps(double current, int delta, double expected)
     {
         Assert.Equal(expected, OverlayForm.NextScale(current, delta), 2);
@@ -558,6 +558,23 @@ public class SystemMonitorTests
         Assert.True(OverlayRowSet.CanHide(OverlayRows.Temp | OverlayRows.Gpu, OverlayRows.Temp));
         Assert.True(OverlayRowSet.CanHide(OverlayRows.Temp, OverlayRows.Gpu)); // オフの行（オンに戻す操作）はいつでも選べる
     }
+
+    [Fact]
+    public void Preview_IsARowButNotCountedAsText()
+    {
+        // プレビューも「表示する項目」の 1 つ。settings.json のキーは互換のため PreviewEnabled のまま
+        var s = AppSettings.Parse("""{"PreviewEnabled": false}""")!;
+        Assert.False(s.GetVisibleRows().HasFlag(OverlayRows.Preview));
+        s.SetRowVisible(OverlayRows.Preview, true);
+        Assert.True(s.PreviewEnabled);
+
+        // 文字の行が 1 行とプレビューのとき：プレビューは消せるが、文字の最後の 1 行は消せない
+        var v = OverlayRows.Cpu | OverlayRows.Preview;
+        Assert.True(OverlayRowSet.CanHide(v, OverlayRows.Preview));
+        Assert.False(OverlayRowSet.CanHide(v, OverlayRows.Cpu));
+        // 文字の行が無ければ ComfyUI の行を足す（プレビューはそのまま）
+        Assert.Equal(OverlayRows.Queue | OverlayRows.Preview, OverlayRowSet.Effective(OverlayRows.Preview));
+    }
 }
 
 public class CpuClockTests
@@ -644,5 +661,149 @@ public class OverlayPlacementTests
     public void ClampIntoArea_BeyondScreen_PushedBack()
     {
         Assert.Equal(new Point(3440 - 229, 1440 - 48), OverlayForm.ClampIntoArea(new Rectangle(3300, 1430, 229, 48), Screen1));
+    }
+
+    [Fact]
+    public void ClampIntoArea_LeftOnRemovedMonitor_BroughtToRemainingScreen()
+    {
+        // 右側に置いた外部モニター（x=3440〜）を外すと、窓は残った画面の外に取り残される。最寄りの画面の端へ戻す
+        Assert.Equal(new Point(3440 - 229, 1000), OverlayForm.ClampIntoArea(new Rectangle(5000, 1000, 229, 48), Screen1));
+        // 左側・上側に置いていた場合（座標が負）も同じ
+        Assert.Equal(new Point(0, 0), OverlayForm.ClampIntoArea(new Rectangle(-1500, -900, 229, 48), Screen1));
+    }
+
+    [Fact]
+    public void ClampIntoArea_SmallerReplacementMonitor_FitsInside()
+    {
+        // 付け替えたモニターの解像度が小さく、元の位置が新しい画面の外になる場合
+        var small = new Rectangle(3440, 0, 1920, 1080);
+        Assert.Equal(new Point(3440 + 1920 - 229, 1080 - 48), OverlayForm.ClampIntoArea(new Rectangle(6500, 1392, 229, 48), small));
+    }
+}
+
+public class DisplayModeTests
+{
+    private static readonly Rectangle Screen1 = new(0, 0, 3440, 1440);
+
+    [Fact]
+    public void Settings_DefaultIsSelectedAndUnknownValueDoesNotBreakFile()
+    {
+        // 前の版の settings.json にはキーが無い。更新直後は選択項目表示
+        Assert.Equal(DisplayMode.Selected, AppSettings.Parse("""{"Port": 8188}""")!.GetMode());
+        Assert.Equal(DisplayMode.Compact, AppSettings.Parse("""{"DisplayMode": "compact"}""")!.GetMode());
+        // 書き間違えても設定ファイル全体を壊れた扱いにしない
+        var typo = AppSettings.Parse("""{"DisplayMode": "mini", "Port": 9000}""")!;
+        Assert.Equal(DisplayMode.Selected, typo.GetMode());
+        Assert.Equal(9000, typo.Port);
+    }
+
+    [Fact]
+    public void MainRows_CompactIsCpuAndMemOnly()
+    {
+        // 最小表示はチェックに関係なく CPU と MEM だけ（プレビューも出さない）
+        var selected = OverlayRows.Gpu | OverlayRows.Preview;
+        Assert.Equal(OverlayRows.Cpu | OverlayRows.Mem, OverlayMode.MainRows(DisplayMode.Compact, selected));
+        Assert.Equal(selected, OverlayMode.MainRows(DisplayMode.Selected, selected));
+    }
+
+    [Fact]
+    public void Expand_OnTaskbar_GrowsUpKeepingBottomEdge()
+    {
+        // タスクバーの上（画面の下端）に置いた最小表示：上へ広げ、下端（CPU・MEM の位置）は動かさない
+        var compact = new Rectangle(2339, 1392, 229, 48);
+        Assert.Equal((1392 + 48 - 400, true), OverlayMode.Expand(compact, 400, Screen1));
+    }
+
+    [Fact]
+    public void Expand_NearTop_GrowsDown_AndNeverCrossesMonitorEdge()
+    {
+        Assert.Equal((0, false), OverlayMode.Expand(new Rectangle(100, 0, 229, 48), 400, Screen1));
+
+        var low = new Rectangle(0, 0, 1920, 500);
+        Assert.Equal((150, true), OverlayMode.Expand(new Rectangle(0, 400, 229, 48), 298, low));
+        // どちらにも入らない高さ：画面の中に押し込む（下のモニターへはみ出さない）
+        var (top, _) = OverlayMode.Expand(new Rectangle(0, 300, 229, 48), 480, low);
+        Assert.InRange(top, 0, 500 - 480);
+    }
+
+    [Fact]
+    public void AnchorResize_KeepsBottomEdgeInLowerHalf()
+    {
+        // タスクバーの上の最小表示を選択項目表示にすると、下端をそろえて上へ伸ばす
+        var compact = new Rectangle(2885, 1400, 229, 40);
+        Assert.Equal(new Point(2885, 1440 - 500), OverlayMode.AnchorResize(compact, new Size(229, 500), Screen1));
+        // 上半分にあれば上端をそろえる
+        Assert.Equal(new Point(10, 10), OverlayMode.AnchorResize(new Rectangle(10, 10, 229, 40), new Size(229, 500), Screen1));
+    }
+
+    [Fact]
+    public void IsDoubleClick_UsesTimeAndDistance()
+    {
+        var size = new Size(4, 4);
+        Assert.True(OverlayMode.IsDoubleClick(1000, new Point(50, 50), 1300, new Point(51, 49), 500, size));
+        Assert.False(OverlayMode.IsDoubleClick(1000, new Point(50, 50), 1600, new Point(50, 50), 500, size)); // 遅い
+        Assert.False(OverlayMode.IsDoubleClick(1000, new Point(50, 50), 1200, new Point(80, 50), 500, size)); // ドラッグで動いた
+    }
+}
+
+public class IoMonitorTests
+{
+    [Fact]
+    public void Settings_DiskAndNetworkRowsHiddenByDefault()
+    {
+        // 更新しても、ディスクと通信量の行は勝手に増えない（オーナーの決定）
+        var s = AppSettings.Parse("""{"Port": 8188}""")!;
+        Assert.False(s.GetVisibleRows().HasFlag(OverlayRows.Disk));
+        Assert.False(s.GetVisibleRows().HasFlag(OverlayRows.Net));
+        Assert.Equal("", s.NetworkAdapter);
+
+        var on = AppSettings.Parse("""{"ShowDisks": ["0 C:", "", "0 C:"], "ShowNetwork": true}""")!;
+        Assert.Equal(["0 C:"], on.ShowDisks); // 空と重複は捨てる
+        Assert.True(on.GetVisibleRows().HasFlag(OverlayRows.Disk | OverlayRows.Net));
+        // ディスクや通信量の行は「いつも出せる行」に数えない（ディスクを外すと窓が空になるため）
+        Assert.Equal(OverlayRows.Disk | OverlayRows.Queue, OverlayRowSet.Effective(OverlayRows.Disk));
+    }
+
+    [Fact]
+    public void DescribeChanges_ComparesArraysByContent()
+    {
+        var a = AppSettings.Parse("""{"ShowDisks": ["0 C:"]}""")!;
+        var b = AppSettings.Parse("""{"ShowDisks": ["0 C:"]}""")!;
+        Assert.Equal("変更なし", TrayAppContext.DescribeChanges(a, b));
+        b.ShowDisks = ["0 C:", "1 D:"];
+        Assert.Equal("ShowDisks [0 C:] -> [0 C:, 1 D:]", TrayAppContext.DescribeChanges(a, b));
+    }
+
+    [Theory]
+    [InlineData(0, "0B")]
+    [InlineData(999, "999B")]
+    [InlineData(1000, "1.0K")]
+    [InlineData(10 * 1024, "10K")]
+    [InlineData(12.3 * 1024 * 1024, "12M")]
+    [InlineData(5.25 * 1024 * 1024, "5.3M")]
+    [InlineData(2.0 * 1024 * 1024 * 1024 * 1024, "2048G")] // G より上は無いので G のまま
+    [InlineData(-5, "0B")]
+    public void Rate_FitsInFiveCharsUpToTerabyte(double bps, string expected)
+    {
+        Assert.Equal(expected, Format.Rate(bps));
+    }
+
+    [Fact]
+    public void DiskAndAdapterNames()
+    {
+        Assert.Equal("C:D:", IoMonitor.DiskLabel("0 C: D:"));
+        Assert.Equal("Disk2", IoMonitor.DiskLabel("2"));
+        // PDH はアダプタ名の ( ) # / を置き換えたインスタンス名にする
+        Assert.Equal("Intel[R] Wi-Fi 6 AX201 160MHz _2", IoMonitor.PdhInstanceName("Intel(R) Wi-Fi 6 AX201 160MHz #2"));
+    }
+
+    [Fact]
+    public void ActiveTimeAndNetFraction()
+    {
+        Assert.Equal(25, IoMonitor.DiskActivePercent(75));
+        Assert.Equal(0, IoMonitor.DiskActivePercent(103)); // % Idle Time は 100 を超えることがある
+        // 1Gbps のリンクで受信 62.5MB/s（500Mbps）なら半分。送受信の多いほうで決める
+        Assert.Equal(0.5, IoMonitor.NetFraction(62_500_000, 1_000, 1e9), 6);
+        Assert.Equal(0, IoMonitor.NetFraction(1e6, 1e6, null)); // リンク速度が分からなければ 0
     }
 }

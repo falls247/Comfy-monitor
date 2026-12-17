@@ -1,0 +1,66 @@
+namespace ComfyMonitor;
+
+/// <summary>オーバーレイの表示モード。settings.json では文字列（<c>DisplayMode</c>）で持つ。</summary>
+internal enum DisplayMode
+{
+    /// <summary>「表示する項目」でチェックした行とプレビューを全部出す。</summary>
+    Selected,
+
+    /// <summary>CPU と MEM の 2 行だけ（プレビューなし）。マウスを乗せると、ほかの選択項目を足して広げる。</summary>
+    Compact,
+}
+
+/// <summary>表示モードと、最小表示中にマウスを乗せて広げるときの位置の計算（UI 非依存）。</summary>
+internal static class OverlayMode
+{
+    /// <summary>最小表示で出す行。選択項目のチェックとは関係なく固定。</summary>
+    public const OverlayRows CompactRows = OverlayRows.Cpu | OverlayRows.Mem;
+
+    /// <summary>settings.json の文字列を読む。知らない値は選択項目表示にする（設定ファイル全体を壊れた扱いにしない）。</summary>
+    public static DisplayMode Parse(string? value) =>
+        string.Equals(value?.Trim(), nameof(DisplayMode.Compact), StringComparison.OrdinalIgnoreCase)
+            ? DisplayMode.Compact
+            : DisplayMode.Selected;
+
+    public static DisplayMode Toggle(DisplayMode mode) =>
+        mode == DisplayMode.Compact ? DisplayMode.Selected : DisplayMode.Compact;
+
+    /// <summary>オーバーレイ本体に出す行（プレビューを含むかもこのフラグで決まる）。</summary>
+    public static OverlayRows MainRows(DisplayMode mode, OverlayRows selected) =>
+        mode == DisplayMode.Compact ? CompactRows : OverlayRowSet.Effective(selected);
+
+    /// <summary>
+    /// 最小表示中にマウスを乗せて広げたときの上端と向き。左右の位置と幅は変えず、高さだけ height にする。
+    /// 本体が画面の下半分にあれば上へ（タスクバーの上に置いたとき）、上半分なら下へ広げる。その向きに入らなければ
+    /// 逆向き、どちらにも入らなければ画面の中に押し込む（モニターの境目はまたがない）。
+    /// </summary>
+    public static (int Top, bool Up) Expand(Rectangle compact, int height, Rectangle screen)
+    {
+        bool fitsUp = compact.Bottom - height >= screen.Top;
+        bool fitsDown = compact.Top + height <= screen.Bottom;
+        bool lowerHalf = compact.Top + compact.Height / 2 >= screen.Top + screen.Height / 2;
+        bool up = lowerHalf ? fitsUp || !fitsDown : !fitsDown && fitsUp;
+        int top = up ? compact.Bottom - height : compact.Top;
+        return (Math.Clamp(top, screen.Top, Math.Max(screen.Top, screen.Bottom - height)), up);
+    }
+
+    /// <summary>
+    /// 表示モードを切り替えて大きさが変わったときの左上。画面の下半分にあれば下端を、上半分なら上端を動かさない
+    /// （タスクバーの上に置いた最小表示を選択項目表示にしても、画面の下へはみ出したり位置がずれたりしないように）。
+    /// </summary>
+    public static Point AnchorResize(Rectangle before, Size after, Rectangle screen)
+    {
+        bool lowerHalf = before.Top + before.Height / 2 >= screen.Top + screen.Height / 2;
+        int y = lowerHalf ? before.Bottom - after.Height : before.Top;
+        return OverlayForm.ClampIntoArea(new Rectangle(new Point(before.Left, y), after), screen);
+    }
+
+    /// <summary>
+    /// 2 回目のマウスの押下がダブルクリックか。1 回目の押下でウィンドウのドラッグ（システムの移動ループ）に入るため、
+    /// Windows のダブルクリック判定に頼らず、押した時刻と画面上の位置で判定する。
+    /// </summary>
+    public static bool IsDoubleClick(long previousMs, Point previous, long nowMs, Point now, int doubleClickMs, Size doubleClickSize) =>
+        nowMs - previousMs <= doubleClickMs
+        && Math.Abs(now.X - previous.X) <= doubleClickSize.Width / 2
+        && Math.Abs(now.Y - previous.Y) <= doubleClickSize.Height / 2;
+}

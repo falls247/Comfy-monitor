@@ -13,6 +13,19 @@ internal enum OverlayRows
     Gpu = 1 << 5,
     Vram = 1 << 6,
     Temp = 1 << 7,
+    /// <summary>画像プレビューの枠。settings.json では互換のため <c>PreviewEnabled</c> で持つ。</summary>
+    Preview = 1 << 8,
+
+    /// <summary>物理ディスクの行（ディスクごとに出し入れする。settings.json の ShowDisks）。</summary>
+    Disk = 1 << 9,
+    /// <summary>通信量の行（settings.json の ShowNetwork）。</summary>
+    Net = 1 << 10,
+
+    /// <summary>
+    /// いつも出せる文字の行。ディスク（抜き差しで無くなることがある）・通信量・プレビューは含めない。
+    /// 窓が空にならないよう、このうち最低 1 行は出す。
+    /// </summary>
+    Text = Queue | Last | Eta | Cpu | Mem | Gpu | Vram | Temp,
 }
 
 internal static class OverlayRowSet
@@ -28,17 +41,20 @@ internal static class OverlayRowSet
         (OverlayRows.Gpu, "GPU 使用率"),
         (OverlayRows.Vram, "VRAM"),
         (OverlayRows.Temp, "GPU 温度"),
+        (OverlayRows.Preview, "画像プレビュー"),
     ];
 
     /// <summary>
-    /// 実際に描く行。全部オフ（settings.json を直接編集した場合など）だと窓が空になってつかめなくなるので、
-    /// そのときだけ ComfyUI の行を出す。
+    /// 実際に描く行。文字の行が全部オフ（settings.json を直接編集した場合など）だと、つかんで動かす場所や
+    /// 右クリックする場所が分かりにくくなるので、そのときだけ ComfyUI の行を足す（プレビューの有無はそのまま）。
     /// </summary>
-    public static OverlayRows Effective(OverlayRows visible) => visible == OverlayRows.None ? OverlayRows.Queue : visible;
+    public static OverlayRows Effective(OverlayRows visible) =>
+        (visible & OverlayRows.Text) == OverlayRows.None ? visible | OverlayRows.Queue : visible;
 
     /// <summary>
-    /// メニューでオフにできるか。残り 1 行をオフにすると何も出なくなるので、最後の 1 行はオフにさせない。
+    /// メニューでオフにできるか。文字の行の最後の 1 行はオフにさせない（プレビューだけの窓にしない）。
+    /// プレビューはいつでもオフにできる。
     /// </summary>
     public static bool CanHide(OverlayRows visible, OverlayRows row) =>
-        !visible.HasFlag(row) || (visible & ~row) != OverlayRows.None;
+        row == OverlayRows.Preview || !visible.HasFlag(row) || (visible & OverlayRows.Text & ~row) != OverlayRows.None;
 }

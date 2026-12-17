@@ -17,6 +17,9 @@ internal sealed class AppSettings
     public int? OverlayX { get; set; }
     public int? OverlayY { get; set; }
     public double OverlayScale { get; set; } = 1.0;
+    // 表示モード（"Selected"＝選択項目表示、"Compact"＝最小表示：CPU・MEM だけ）。オーバーレイのダブルクリックかメニューで切り替える
+    public string DisplayMode { get; set; } = nameof(ComfyMonitor.DisplayMode.Selected);
+    public int HoverDelayMs { get; set; } = 500; // 最小表示中にマウスを乗せてから、オーバーレイを広げてほかの選択項目を足すまで
     public bool NotifyOnQueueDone { get; set; } = true;
     public bool NotifyOnCoolDown { get; set; } = true; // キュー完了後、GPU が CoolDownTempC 未満に冷えたら通知
     public int CoolDownTempC { get; set; } = 42;
@@ -29,7 +32,11 @@ internal sealed class AppSettings
     public bool ShowGpu { get; set; } = true;
     public bool ShowVram { get; set; } = true;
     public bool ShowTemp { get; set; } = true;
-    public bool PreviewEnabled { get; set; } = true;
+    // ディスク（PDH のインスタンス名、例「0 C:」）と通信量の行。どちらも既定は出さない
+    public string[] ShowDisks { get; set; } = [];
+    public bool ShowNetwork { get; set; } = false;
+    public string NetworkAdapter { get; set; } = ""; // 空なら既定の通信経路のアダプタ。「Wi-Fi」など接続の名前か、製品名で固定できる
+    public bool PreviewEnabled { get; set; } = true; // 「表示する項目」の「画像プレビュー」（OverlayRows.Preview）
     public double PreviewIntervalSec { get; set; } = 3.0;
     public int PreviewMaxImages { get; set; } = 32;
 
@@ -69,6 +76,10 @@ internal sealed class AppSettings
         GpuIndex = Math.Max(0, GpuIndex);
         OverlayOpacity = OverlayForm.ClampOpacity(OverlayOpacity);
         OverlayScale = OverlayForm.ClampScale(OverlayScale);
+        DisplayMode = OverlayMode.Parse(DisplayMode).ToString();
+        HoverDelayMs = Math.Clamp(HoverDelayMs, 0, 10_000);
+        ShowDisks = ShowDisks?.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct().ToArray() ?? [];
+        NetworkAdapter = NetworkAdapter?.Trim() ?? "";
         if (TempBarMaxC <= TempBarMinC)
         {
             (TempBarMinC, TempBarMaxC) = (30, 80);
@@ -94,6 +105,11 @@ internal sealed class AppSettings
     }
 
     /// <summary>Show* をまとめたもの。プロパティにしないのは、CopyFrom と変更ログ（DescribeChanges）に二重に出さないため。</summary>
+    // プロパティにしないのは、GetVisibleRows と同じく CopyFrom と変更ログに二重に出さないため
+    public DisplayMode GetMode() => OverlayMode.Parse(DisplayMode);
+
+    public void SetMode(DisplayMode mode) => DisplayMode = mode.ToString();
+
     public OverlayRows GetVisibleRows()
     {
         var rows = OverlayRows.None;
@@ -103,6 +119,16 @@ internal sealed class AppSettings
             {
                 rows |= row;
             }
+        }
+
+        if (ShowDisks.Length > 0)
+        {
+            rows |= OverlayRows.Disk;
+        }
+
+        if (ShowNetwork)
+        {
+            rows |= OverlayRows.Net;
         }
 
         return rows;
@@ -118,6 +144,7 @@ internal sealed class AppSettings
         OverlayRows.Gpu => ShowGpu,
         OverlayRows.Vram => ShowVram,
         OverlayRows.Temp => ShowTemp,
+        OverlayRows.Preview => PreviewEnabled,
         _ => throw new ArgumentOutOfRangeException(nameof(row), row, "1 行だけを指定する"),
     };
 
@@ -133,6 +160,7 @@ internal sealed class AppSettings
             case OverlayRows.Gpu: ShowGpu = visible; break;
             case OverlayRows.Vram: ShowVram = visible; break;
             case OverlayRows.Temp: ShowTemp = visible; break;
+            case OverlayRows.Preview: PreviewEnabled = visible; break;
             default: throw new ArgumentOutOfRangeException(nameof(row), row, "1 行だけを指定する");
         }
     }
