@@ -23,7 +23,6 @@ dotnet publish src/ComfyMonitor -c Release -p:PublishSingleFile=true -o publish 
 
 - Lint（静的チェック）の仕組みは入れていない。ビルド時の警告ゼロを保つ。
 - **二重起動は Mutex で防いでいる。** すでに常駐していると、新しく起動しても何も表示せずに終わる。publish でも、`publish\ComfyMonitor.exe` が実行中だと上書きに失敗する（`UnauthorizedAccessException`）。動作確認の前に、実行中の `ComfyMonitor` プロセスを確認する。自分が起動したものでなければ、ユーザーに止めてもらう。
-- `F:` ドライブはファイルの所有者を記録しないため、git の `safe.directory` に登録してある。
 
 ## 全体像
 
