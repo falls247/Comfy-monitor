@@ -591,3 +591,58 @@ public class CpuUtilityTests
         Assert.Null(SystemMonitor.ClampPercent(double.NaN));
     }
 }
+
+public class TopmostKeeperTests
+{
+    private static readonly Rectangle Taskbar = new(0, 1392, 3440, 48);
+    private static readonly Rectangle OnTaskbar = new(2885, 1393, 229, 48); // 実際に隠れた位置
+
+    [Fact]
+    public void FindCoveringTaskbar_TaskbarAboveAndOverlapping_Found()
+    {
+        var above = new List<ZWindow>
+        {
+            new(1, "Chrome_WidgetWin_1", new Rectangle(0, 0, 800, 600)),
+            new(2, "Shell_TrayWnd", Taskbar),
+            new(3, "Xaml_WindowedPopupClass", new Rectangle(2800, 900, 400, 480)),
+        };
+        Assert.Equal(1, TopmostKeeper.FindCoveringTaskbar(above, OnTaskbar));
+    }
+
+    [Fact]
+    public void FindCoveringTaskbar_NotOverlapping_None()
+    {
+        var above = new List<ZWindow> { new(2, "Shell_TrayWnd", Taskbar) };
+        Assert.Equal(-1, TopmostKeeper.FindCoveringTaskbar(above, new Rectangle(2815, 1280, 229, 48)));
+    }
+
+    [Fact]
+    public void FindCoveringTaskbar_Secondary_PicksTopmost()
+    {
+        var wide = new Rectangle(0, 1300, 3440, 200);
+        var above = new List<ZWindow>
+        {
+            new(1, "Shell_SecondaryTrayWnd", wide),
+            new(2, "Shell_TrayWnd", wide),
+        };
+        Assert.Equal(1, TopmostKeeper.FindCoveringTaskbar(above, OnTaskbar));
+    }
+}
+
+public class OverlayPlacementTests
+{
+    private static readonly Rectangle Screen1 = new(0, 0, 3440, 1440);
+
+    [Fact]
+    public void ClampIntoArea_OnTaskbar_Kept()
+    {
+        // タスクバーの上も画面内なので動かさない（オーナーはタスクバーに重ねて置いて使う）
+        Assert.Equal(new Point(2885, 1392), OverlayForm.ClampIntoArea(new Rectangle(2885, 1392, 229, 48), Screen1));
+    }
+
+    [Fact]
+    public void ClampIntoArea_BeyondScreen_PushedBack()
+    {
+        Assert.Equal(new Point(3440 - 229, 1440 - 48), OverlayForm.ClampIntoArea(new Rectangle(3300, 1430, 229, 48), Screen1));
+    }
+}

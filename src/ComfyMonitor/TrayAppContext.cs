@@ -589,6 +589,7 @@ internal sealed class TrayAppContext : ApplicationContext
             _overlay.Hide();
         }
 
+        AppLog.Write(show ? "overlay: 表示" : "overlay: 非表示（トレイのクリックかメニュー）");
         _overlayItem.Checked = show;
         _settings.OverlayVisible = show;
         _settings.Save();
