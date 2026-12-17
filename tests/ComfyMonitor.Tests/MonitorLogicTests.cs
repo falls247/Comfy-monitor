@@ -680,3 +680,68 @@ public class OverlayPlacementTests
         Assert.Equal(new Point(3440 + 1920 - 229, 1080 - 48), OverlayForm.ClampIntoArea(new Rectangle(6500, 1392, 229, 48), small));
     }
 }
+
+public class DisplayModeTests
+{
+    private static readonly Rectangle Screen1 = new(0, 0, 3440, 1440);
+
+    [Fact]
+    public void Settings_DefaultIsSelectedAndUnknownValueDoesNotBreakFile()
+    {
+        // 前の版の settings.json にはキーが無い。更新直後は選択項目表示
+        Assert.Equal(DisplayMode.Selected, AppSettings.Parse("""{"Port": 8188}""")!.GetMode());
+        Assert.Equal(DisplayMode.Compact, AppSettings.Parse("""{"DisplayMode": "compact"}""")!.GetMode());
+        // 書き間違えても設定ファイル全体を壊れた扱いにしない
+        var typo = AppSettings.Parse("""{"DisplayMode": "mini", "Port": 9000}""")!;
+        Assert.Equal(DisplayMode.Selected, typo.GetMode());
+        Assert.Equal(9000, typo.Port);
+    }
+
+    [Fact]
+    public void MainRows_CompactIsCpuAndMemOnly()
+    {
+        // 最小表示はチェックに関係なく CPU と MEM だけ（プレビューも出さない）
+        var selected = OverlayRows.Gpu | OverlayRows.Preview;
+        Assert.Equal(OverlayRows.Cpu | OverlayRows.Mem, OverlayMode.MainRows(DisplayMode.Compact, selected));
+        Assert.Equal(selected, OverlayMode.MainRows(DisplayMode.Selected, selected));
+    }
+
+    [Fact]
+    public void Expand_OnTaskbar_GrowsUpKeepingBottomEdge()
+    {
+        // タスクバーの上（画面の下端）に置いた最小表示：上へ広げ、下端（CPU・MEM の位置）は動かさない
+        var compact = new Rectangle(2339, 1392, 229, 48);
+        Assert.Equal((1392 + 48 - 400, true), OverlayMode.Expand(compact, 400, Screen1));
+    }
+
+    [Fact]
+    public void Expand_NearTop_GrowsDown_AndNeverCrossesMonitorEdge()
+    {
+        Assert.Equal((0, false), OverlayMode.Expand(new Rectangle(100, 0, 229, 48), 400, Screen1));
+
+        var low = new Rectangle(0, 0, 1920, 500);
+        Assert.Equal((150, true), OverlayMode.Expand(new Rectangle(0, 400, 229, 48), 298, low));
+        // どちらにも入らない高さ：画面の中に押し込む（下のモニターへはみ出さない）
+        var (top, _) = OverlayMode.Expand(new Rectangle(0, 300, 229, 48), 480, low);
+        Assert.InRange(top, 0, 500 - 480);
+    }
+
+    [Fact]
+    public void AnchorResize_KeepsBottomEdgeInLowerHalf()
+    {
+        // タスクバーの上の最小表示を選択項目表示にすると、下端をそろえて上へ伸ばす
+        var compact = new Rectangle(2885, 1400, 229, 40);
+        Assert.Equal(new Point(2885, 1440 - 500), OverlayMode.AnchorResize(compact, new Size(229, 500), Screen1));
+        // 上半分にあれば上端をそろえる
+        Assert.Equal(new Point(10, 10), OverlayMode.AnchorResize(new Rectangle(10, 10, 229, 40), new Size(229, 500), Screen1));
+    }
+
+    [Fact]
+    public void IsDoubleClick_UsesTimeAndDistance()
+    {
+        var size = new Size(4, 4);
+        Assert.True(OverlayMode.IsDoubleClick(1000, new Point(50, 50), 1300, new Point(51, 49), 500, size));
+        Assert.False(OverlayMode.IsDoubleClick(1000, new Point(50, 50), 1600, new Point(50, 50), 500, size)); // 遅い
+        Assert.False(OverlayMode.IsDoubleClick(1000, new Point(50, 50), 1200, new Point(80, 50), 500, size)); // ドラッグで動いた
+    }
+}

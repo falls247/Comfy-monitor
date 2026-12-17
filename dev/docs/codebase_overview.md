@@ -39,6 +39,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `Thumbnail.cs` | プレビュー用の縮小画像の生成（`Create`）と、枠に収めるサイズの計算（`Fit`） |
 | `PreviewPlaylist.cs` | スライドする画像の並びと位置。削除された画像を参照で 1 枚ずつ外せる（UI 非依存） |
 | `LayeredWindow.cs` | `UpdateLayeredWindow` のラッパー。ピクセルごとのα値でオーバーレイを画面に出す |
+| `OverlayMode.cs` | 表示モード（`DisplayMode`：選択項目表示／最小表示）。本体に出す行（`MainRows`）、最小表示中にマウスを乗せて広げるときの上端と向き（`Expand`）、モードを変えて大きさが変わったときの位置（`AnchorResize`）、ダブルクリックの判定（`IsDoubleClick`）（UI 非依存） |
 | `TopmostKeeper.cs` | オーバーレイをタスクバーの上に重ねて置いたとき、タスクバーの下に隠れたら前へ戻す。前面のウィンドウが変わったとき（WinEvent）と 0.5 秒ごとに重なり順を調べる。隠れたかどうかの判定（`FindCoveringTaskbar`）は UI 非依存 |
 | `EtaEstimator.cs` | 直近の成功した 1 件の実行時間から、キューの残り時間と終了時刻を推定する（UI 非依存） |
 | `CoolDownTracker.cs` | キュー完了後、GPU 温度が `CoolDownTempC` を下回ったら 1 回だけ知らせる（UI 非依存） |
@@ -60,7 +61,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 1. `TrayAppContext` のコンストラクタで `_timer`（`PollIntervalMs` ごと）を開始し、1 回目の `PollAsync` をすぐ実行する。
 2. `PollAsync` は `ComfyClient.GetQueueRemainingAsync` を呼ぶ。未接続のときは null が返る。
 3. 接続できていれば `GetLastRunAsync` → `HistoryParser.Parse` で `_lastRun` を更新する。未接続の間は前の値を表示し続ける。
-4. `NvmlGpuMonitor.Read` で GPU の値を、`SystemMonitor.Read` で CPU とメモリの値を取る。どの行を出すかは `AppSettings.GetVisibleRows()`（`Show*` をまとめたフラグ）で `UpdateView` に渡す。オーバーレイでは ETA と GPU の間に置き、ツールチップでは切り詰めに備えて末尾に置く。
+4. `NvmlGpuMonitor.Read` で GPU の値を、`SystemMonitor.Read` で CPU とメモリの値を取る。「表示する項目」のチェックは `AppSettings.GetVisibleRows()`（`Show*` と `PreviewEnabled` をまとめたフラグ）で `UpdateView` に渡す。`UpdateView` は全種類の行を `_built` に作り、`RefreshRowSets` が本体の行（`OverlayMode.MainRows`：最小表示なら CPU・MEM だけ）と、マウスを乗せて広げたとき足す行（`_extraRows`：チェックした行のうち CPU・MEM 以外）を選ぶ。オーバーレイでは ETA と GPU の間に置き、ツールチップでは切り詰めに備えて末尾に置く。
 5. `EtaEstimator.Update` で ETA（推定終了）を計算し、`CoolDownTracker.Update` で冷却の完了を判定する。通知は `Notify` がまとめて出す。`QueueTracker.Update` が完了を検知したら `ShowBalloonTip` で通知する。
 6. `OverlayForm.UpdateView`、`SetTrayIcon`、`_tray.Text` を更新する。`UpdateView` はバーの目標値を `BarAnimator.SetTarget` に渡し、差があれば `_animTimer`（16ms）を動かす。値が収まると `_animTimer` は止まる。
 7. プレビューが ON で、`_lastRun.PromptId` が `_previewPromptId` と違えば、`LoadPreviewAsync` を待たずに開始する。`/view` から取った画像を `Thumbnail.Create` で長辺 768px に縮小し、`PreviewItem` にまとめて `OverlayForm.SetPreviewImages` に渡す（所有権も移る）。取れなかった画像（削除済みなど）は飛ばす。`_slideTimer` は `PreviewIntervalSec` ごとに `AdvanceSlideAsync` を呼ぶ。次に出す画像を `ComfyClient.ImageExistsAsync`（`HEAD /view`）で確かめ、404 なら `PreviewPlaylist.Remove` で外して次を確かめる。1 枚だけのときも、存在確認のためにタイマーを回す。
@@ -78,7 +79,8 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 |---|---|---|
 | 描画を変える | `OverlayForm.DrawRows` / `EnsurePreviewLayer` → `Render` | `Invalidate()` は効かないので、`Render()` を呼ぶ。文字は GDI+ の `DrawString` で描く（`TextRenderer` はα値を壊す） |
 | 表示項目を足す | `GpuSnapshot` / `SystemSnapshot` / `LastRunInfo` → 取得するクラス → `OverlayForm.UpdateView` に `Row` を追加（バーを出すなら `_bars.SetTarget` に 0〜1 を渡す）→ `BuildTooltip` | 行の幅は `RowChars` 文字分で固定。ツールチップは 127 文字で切り詰める（優先度の低い行は最後に置く） |
-| 表示・非表示を選べる行を足す | `OverlayRows` にフラグ → `OverlayRowSet.MenuItems` に項目名（メニューに自動で並ぶ）→ `AppSettings` に `ShowXxx` と `IsRowVisible` / `SetRowVisible` の分岐 → `OverlayForm.UpdateView` で `visible.HasFlag` を見て `Row` を足す | 既定は true にして、更新しても行が消えないようにする。`RowVisibilityTests` に対応を足す |
+| 表示・非表示を選べる行を足す | `OverlayRows` にフラグ（文字の行なら `Text` にも足す）→ `OverlayRowSet.MenuItems` に項目名（メニューに自動で並ぶ）→ `AppSettings` に `ShowXxx` と `IsRowVisible` / `SetRowVisible` の分岐 → `OverlayForm.UpdateView` で `Add(OverlayRows.Xxx, new Row(...))` | 既定は true にして、更新しても行が消えないようにする（Issue #10 のディスク・通信は既定で非表示とオーナーが決めた）。`RowVisibilityTests` に対応を足す |
+| 最小表示の行や、マウスを乗せたときの広げ方を変える | `OverlayMode.CompactRows` / `Expand` / `AnchorResize` → `OverlayForm.SetDisplayMode` / `TrackHover` / `Collapse` / `CurrentRows` | `DisplayModeTests` を直す |
 | 更新間隔の候補を変える | `TrayAppContext.PollChoicesSec` / `SlideChoicesSec` | 候補にない値も settings.json で指定できる |
 | ETA の推定方法を変える（例：直近 N 件の平均にする） | `EtaEstimator.Update` | `EtaEstimatorTests` を直す |
 | バーの追従速度を変える | `BarAnimator.TimeConstantFor` | `BarAnimatorTests` を直す |
@@ -112,6 +114,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `CpuUtilityTests` | CPU 使用率はタスクマネージャーと同じく 100% で止める。NaN は null |
 | `CpuClockTests` | 実効クロックは基本クロック × % Processor Performance（100% 超えあり）。カウンタが取れない（0・NaN）ときは null |
 | `RowVisibilityTests`（`SystemMonitorTests` 内） | `Show*` と行の対応（プレビューは `PreviewEnabled`）。文字の行が全部オフなら ComfyUI の行を足す。文字の最後の 1 行はメニューでオフにできない。プレビューはいつでもオフにできる |
+| `DisplayModeTests` | 既定は選択項目表示、知らない値でも設定ファイル全体を壊れた扱いにしない。最小表示は CPU・MEM だけ。マウスを乗せて広げるとき、画面の下半分なら上へ（下端を動かさない）、上半分なら下へ広げ、本体のあるモニターからはみ出さない。モード切替で下半分なら下端をそろえる。ダブルクリックは時刻と位置で判定する |
 | `TopmostKeeperTests` | オーバーレイより上にあって重なっているタスクバー（`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`）を見つける。重ならなければ何もしない。複数あれば一番上のもの |
 | `OverlayPlacementTests` | 位置の補正は画面全体を基準にする。タスクバーの上の位置は動かさず、画面の外だけ押し戻す。外したモニターや小さいモニターの座標に残った窓は、残った画面の中へ戻す |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
@@ -148,6 +151,10 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - 終了時に `_tray.Visible=false` にしないと、トレイにアイコンの残骸が残る。
 - Alt+ホイールで行の部分の透過度（`_opacity`）を変え、`OverlayOpacity` に保存する。Alt を離したときにシステムメニューのキー操作モードに入らないよう、`WndProc` で `SC_KEYMENU` を捨てている。
 - モニターを外す・付け替える・解像度や配置を変えると、オーバーレイが消えた画面の座標に取り残されることがある（Windows はツールウィンドウを必ず並べ直すとは限らない）。以前は位置の補正（`KeepOnScreen`）を起動時と拡大縮小・プレビュー切替のときにしか行わず、トレイから表示し直しても見えないままだった（Issue #11）。今は `WM_DISPLAYCHANGE` を受けたら 1 秒（`_displayTimer`）待ってから、表示したとき（`OnVisibleChanged`）と DPI の違うモニターへ移ったとき（`OnDpiChanged`。WinForms が変えた大きさを `ApplyLayout` で戻す）にも `KeepOnScreen` を呼ぶ。補正した位置は保存されるので、元のモニターをつなぎ直しても元の位置には戻らない。画面構成の変化は `overlay: 画面構成が変わった…` とログに書く。
+- 位置の補正（`KeepOnScreen`）で収める画面は、窓の左上の位置で決める（`Screen.FromPoint`）。以前の `Screen.FromControl`（窓の大部分が重なる画面）だと、主モニターの下に別のモニターがある構成で、タスクバーの上から下へ伸びた窓（行を増やした、プレビューを出したなど）が下のモニターへ移っていた（Issue #10 の実機確認で見つけた）。DPI の違うモニターをまたぐと `WM_DPICHANGED` が入れ子で何度も来るので、`OnDpiChanged` では位置を直さず `_displayTimer` で 1 秒後に直す。
+- 表示モード（Issue #10）：選択項目表示（`Selected`、既定）と最小表示（`Compact`：CPU・MEM だけ、プレビューなし）。メニューの「表示モード」かオーバーレイのダブルクリックで切り替え、settings.json の `DisplayMode` に文字列で保存する（enum のまま保存すると、書き間違えたとき設定ファイル全体が読めず既定値で上書きされるため）。切り替えで大きさが変わったら、画面の下半分にあれば下端を、上半分なら上端をそろえる（`AnchorResize`。タスクバーの上に置いた最小表示を広げても位置がずれない）。
+- ダブルクリックは自前で判定する（`OverlayMode.IsDoubleClick`）。1 回目の押下でドラッグ（`WM_NCLBUTTONDOWN` によるシステムの移動ループ）に入るため。実機では 2 回目の押下が `Clicks=2` で届くことも確認した。
+- 最小表示中にマウスを乗せると、`HoverDelayMs`（既定 500ms）後に本体の窓を広げ、選択項目のうち CPU・MEM 以外（`_extraRows`）とプレビューを足す（最初は別の小窓に出していたが、CPU・MEM が二重に出るのでオーナーの指示で取りやめた）。足す物が無ければ広げない（`CanExpand`）。上へ広げたときは、足す行とプレビューを上に、CPU・MEM を下に置く（`CurrentRows` / `PreviewOnTop`）。CPU・MEM の位置が変わらないので、乗せているマウスの下の表示が変わらない。広げている間の位置は保存せず（`KeepOnScreen` は何もしない）、外れたら `Collapse` で元の位置・大きさに戻す。外れたことは `MouseLeave` ではなく 50ms ごとにカーソル位置と今の（広げた）窓の範囲で調べる（`TrackHover`）。押したら（ドラッグ・ダブルクリック）先に元に戻す。
 - オーバーレイはタスクバーの上に重ねて置ける（ユーザーはそこに置いて使う）。位置の補正（`KeepOnScreen`、起動時の `InitialLocation`）は作業領域ではなく画面全体（`Screen.Bounds`）を基準にする。作業領域にすると、タスクバーの上に置いても次の起動や拡大で押し出してしまう（一度そう作って取り消した）。
 - タスクバーもオーバーレイも TopMost なので、2 つの上下は最後に前へ出た方で決まる。ブラウザなどを操作するとタスクバーが前に出て、オーバーレイがその下に隠れる（通知領域に格納されたように見える。`Visible` は true のまま）。`TopmostKeeper` が、前面のウィンドウが変わったときと 0.5 秒ごとに重なり順を調べ、重なるタスクバーが上にあれば、オーバーレイをタスクバーのすぐ上へ移す。最前面（`HWND_TOPMOST`）へは移さない。タスクバーから開いたカレンダーや通知の画面まで隠してしまうため。スタートメニューと検索はタスクバーとは別のウィンドウで上に来るので、開いている間はオーバーレイが隠れる（ユーザーが許容した）。戻したことは 1 分に 1 回まで `overlay: タスクバーの下に隠れたので前へ戻した（N 回）` とログに書く。
 - トレイアイコンの左クリック（1 回）でオーバーレイを出し入れする。ダブルクリックにする案は、ユーザーの判断で取り消した。出し入れしたときは `overlay: 表示` / `overlay: 非表示` をログに書く（オーバーレイが消えたとき、自分で隠したのか、タスクバーの下に隠れたのかを見分けるため）。

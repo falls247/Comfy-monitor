@@ -23,6 +23,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly ToolStripMenuItem _overlayItem;
     private readonly ToolStripMenuItem _startupItem;
     private readonly Dictionary<OverlayRows, ToolStripMenuItem> _rowItems = [];
+    private readonly Dictionary<DisplayMode, ToolStripMenuItem> _modeItems = [];
     private readonly System.Windows.Forms.Timer _timer;
 
     private bool _polling;
@@ -72,8 +73,26 @@ internal sealed class TrayAppContext : ApplicationContext
             }
         };
 
+        var modeMenu = new ToolStripMenuItem("表示モード");
+        foreach (var (mode, label) in new[]
+                 {
+                     (DisplayMode.Compact, "最小表示（CPU・MEM）"),
+                     (DisplayMode.Selected, "選択項目表示"),
+                 })
+        {
+            var item = new ToolStripMenuItem(label, null, (_, _) => SetDisplayMode(mode))
+            {
+                ToolTipText = "オーバーレイのダブルクリックでも切り替えられる",
+            };
+            _modeItems[mode] = item;
+            modeMenu.DropDownItems.Add(item);
+        }
+
+        UpdateModeItems();
+
         var menu = new ContextMenuStrip();
         menu.Items.Add(_overlayItem);
+        menu.Items.Add(modeMenu);
         menu.Items.Add(rowsMenu);
         menu.Items.Add("ComfyUI を開く", null, (_, _) => OpenUrl(_settings.BaseUrl));
         menu.Items.Add(new ToolStripSeparator());
@@ -123,6 +142,7 @@ internal sealed class TrayAppContext : ApplicationContext
             _settings.OverlayOpacity = o;
             _settings.Save();
         };
+        _overlay.DisplayModeToggleRequested += (_, _) => SetDisplayMode(OverlayMode.Toggle(_settings.GetMode()));
         _overlay.ScaleCommitted += (_, s) =>
         {
             _settings.OverlayScale = s;
@@ -392,6 +412,27 @@ internal sealed class TrayAppContext : ApplicationContext
         }
     }
 
+    private void SetDisplayMode(DisplayMode mode)
+    {
+        if (_settings.GetMode() != mode)
+        {
+            _settings.SetMode(mode);
+            _settings.Save();
+            AppLog.Write($"overlay: 表示モード {mode}");
+        }
+
+        UpdateModeItems();
+        _overlay.SetDisplayMode(mode);
+    }
+
+    private void UpdateModeItems()
+    {
+        foreach (var (mode, item) in _modeItems)
+        {
+            item.Checked = _settings.GetMode() == mode;
+        }
+    }
+
     private void ToggleCoolDownNotify()
     {
         _settings.NotifyOnCoolDown = !_settings.NotifyOnCoolDown;
@@ -444,6 +485,9 @@ internal sealed class TrayAppContext : ApplicationContext
             _overlayItem.Checked = _overlay.Visible;
         }
 
+        _overlay.SetHoverDelay(_settings.HoverDelayMs);
+        _overlay.SetDisplayMode(_settings.GetMode());
+        UpdateModeItems();
         UpdateRowItems(); // 行の出し入れは最後の PollAsync で反映される
         _coolDownItem.Checked = _settings.NotifyOnCoolDown;
         UpdateCoolDownTooltip();

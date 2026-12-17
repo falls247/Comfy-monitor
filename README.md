@@ -50,6 +50,8 @@ dotnet publish src/ComfyMonitor -c Release -p:PublishSingleFile=true -o publish
 |---|---|
 | トレイアイコンを左クリック | オーバーレイの表示・非表示 |
 | トレイアイコン／オーバーレイを右クリック | メニュー（下の表） |
+| オーバーレイをダブルクリック | 表示モードの切り替え（選択項目表示 ⇔ 最小表示） |
+| 最小表示中にオーバーレイへマウスを乗せる | 0.5 秒後にオーバーレイを広げ、CPU・MEM 以外の選択した項目（プレビューを含む）を足す。離すと元の大きさに戻る。選択項目が CPU・MEM だけなら広げない |
 | オーバーレイを左ドラッグ | 移動（位置は保存される。タスクバーの上にも置ける。タスクバーの下に隠れたら、すぐ前に戻る） |
 | オーバーレイをクリックしてから Ctrl＋マウスホイール | 拡大・縮小（0.5〜3.0 倍。倍率は保存される） |
 | オーバーレイをクリックしてから Alt＋マウスホイール | 透過度の変更（上で濃く、下で薄く。5% 刻みで 20〜100%。画像プレビューは常に不透明。値は保存される） |
@@ -57,6 +59,7 @@ dotnet publish src/ComfyMonitor -c Release -p:PublishSingleFile=true -o publish
 | メニュー | 内容 |
 |---|---|
 | オーバーレイを表示 | 表示・非表示の切り替え |
+| 表示モード | 最小表示（CPU・MEM だけ）／選択項目表示（「表示する項目」でチェックした全部） |
 | 表示する項目 | オーバーレイの各行と画像プレビューの表示・非表示（選んでもメニューは閉じない。文字の行の最後の 1 行は消せない） |
 | ComfyUI を開く | ブラウザで ComfyUI を開く |
 | 更新間隔 | 0.25〜10 秒 |
@@ -78,9 +81,11 @@ dotnet publish src/ComfyMonitor -c Release -p:PublishSingleFile=true -o publish
 | `TempWarnC` | `80` | 温度の数字を橙で表示するしきい値（+5°C 以上で赤） |
 | `TempBarMinC` / `TempBarMaxC` | `30` / `80` | 温度のバーの範囲（青になる温度／赤になる温度） |
 | `OverlayOpacity` | `0.85` | 行の部分の不透明度（0.2〜1.0。Alt＋ホイールでも変えられる。画像プレビューは常に不透明） |
-| `OverlayScale` | `1.0` | オーバーレイの倍率 |
+| `OverlayScale` | `1.0` | オーバーレイの倍率（0.5〜3.0） |
+| `DisplayMode` | `"Selected"` | 表示モード（`"Selected"`：選択項目表示、`"Compact"`：最小表示） |
+| `HoverDelayMs` | `500` | 最小表示中にマウスを乗せてから広げるまでの時間（ミリ秒、0〜10000） |
 | `ShowQueue` / `ShowLast` / `ShowEta` / `ShowCpu` / `ShowMem` / `ShowGpu` / `ShowVram` / `ShowTemp` | すべて `true` | オーバーレイの各行を表示する（全部 `false` にすると ComfyUI の行だけ出す） |
-| `PreviewEnabled` | `true` | 画像プレビューの ON / OFF |
+| `PreviewEnabled` | `true` | 画像プレビューの ON / OFF（メニューの「表示する項目」の「画像プレビュー」） |
 | `PreviewIntervalSec` | `3.0` | プレビューの切替間隔（秒） |
 | `PreviewMaxImages` | `32` | 1 回のプロンプトから読み込む画像の上限 |
 | `NotifyOnQueueDone` | `true` | キュー完了の通知 |

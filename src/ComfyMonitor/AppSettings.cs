@@ -17,6 +17,9 @@ internal sealed class AppSettings
     public int? OverlayX { get; set; }
     public int? OverlayY { get; set; }
     public double OverlayScale { get; set; } = 1.0;
+    // 表示モード（"Selected"＝選択項目表示、"Compact"＝最小表示：CPU・MEM だけ）。オーバーレイのダブルクリックかメニューで切り替える
+    public string DisplayMode { get; set; } = nameof(ComfyMonitor.DisplayMode.Selected);
+    public int HoverDelayMs { get; set; } = 500; // 最小表示中にマウスを乗せてから、オーバーレイを広げてほかの選択項目を足すまで
     public bool NotifyOnQueueDone { get; set; } = true;
     public bool NotifyOnCoolDown { get; set; } = true; // キュー完了後、GPU が CoolDownTempC 未満に冷えたら通知
     public int CoolDownTempC { get; set; } = 42;
@@ -69,6 +72,8 @@ internal sealed class AppSettings
         GpuIndex = Math.Max(0, GpuIndex);
         OverlayOpacity = OverlayForm.ClampOpacity(OverlayOpacity);
         OverlayScale = OverlayForm.ClampScale(OverlayScale);
+        DisplayMode = OverlayMode.Parse(DisplayMode).ToString();
+        HoverDelayMs = Math.Clamp(HoverDelayMs, 0, 10_000);
         if (TempBarMaxC <= TempBarMinC)
         {
             (TempBarMinC, TempBarMaxC) = (30, 80);
@@ -94,6 +99,11 @@ internal sealed class AppSettings
     }
 
     /// <summary>Show* をまとめたもの。プロパティにしないのは、CopyFrom と変更ログ（DescribeChanges）に二重に出さないため。</summary>
+    // プロパティにしないのは、GetVisibleRows と同じく CopyFrom と変更ログに二重に出さないため
+    public DisplayMode GetMode() => OverlayMode.Parse(DisplayMode);
+
+    public void SetMode(DisplayMode mode) => DisplayMode = mode.ToString();
+
     public OverlayRows GetVisibleRows()
     {
         var rows = OverlayRows.None;
