@@ -665,18 +665,27 @@ internal sealed class OverlayForm : Form
         }
     }
 
-    /// <summary>拡大で画面外にはみ出したら、作業領域の中へ押し戻す。</summary>
-    private void KeepOnScreen()
+    /// <summary>
+    /// 作業領域（タスクバーを除いた範囲）からはみ出したら、中へ押し戻す。動かしたら true。
+    /// タスクバーも TopMost なので、重ねて置くとタスクバーが前に出たときに下へ隠れてしまう。
+    /// </summary>
+    private bool KeepOnScreen()
     {
-        var wa = Screen.FromControl(this).WorkingArea;
-        int x = Math.Clamp(Left, wa.Left, Math.Max(wa.Left, wa.Right - Width));
-        int y = Math.Clamp(Top, wa.Top, Math.Max(wa.Top, wa.Bottom - Height));
-        if (x != Left || y != Top)
+        var p = ClampIntoArea(Bounds, Screen.FromControl(this).WorkingArea);
+        if (p == Location)
         {
-            Location = new Point(x, y);
-            LocationCommitted?.Invoke(this, Location);
+            return false;
         }
+
+        Location = p;
+        LocationCommitted?.Invoke(this, Location);
+        return true;
     }
+
+    /// <summary>bounds が area に収まる左上の位置。area より大きい辺は area の左端・上端に揃える。</summary>
+    internal static Point ClampIntoArea(Rectangle bounds, Rectangle area) => new(
+        Math.Clamp(bounds.Left, area.Left, Math.Max(area.Left, area.Right - bounds.Width)),
+        Math.Clamp(bounds.Top, area.Top, Math.Max(area.Top, area.Bottom - bounds.Height)));
 
     // ---- 位置 ----
 
@@ -715,7 +724,10 @@ internal sealed class OverlayForm : Form
         const int HTCAPTION = 0x2;
         ReleaseCapture();
         SendMessage(Handle, WM_NCLBUTTONDOWN, HTCAPTION, IntPtr.Zero); // ドラッグ終了まで戻らない
-        LocationCommitted?.Invoke(this, Location);
+        if (!KeepOnScreen()) // タスクバーに重ねて離したら作業領域へ戻す（戻したときは保存済み）
+        {
+            LocationCommitted?.Invoke(this, Location);
+        }
     }
 
     protected override void Dispose(bool disposing)

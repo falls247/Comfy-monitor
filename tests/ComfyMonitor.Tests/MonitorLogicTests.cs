@@ -591,3 +591,30 @@ public class CpuUtilityTests
         Assert.Null(SystemMonitor.ClampPercent(double.NaN));
     }
 }
+
+public class OverlayPlacementTests
+{
+    // 3440x1440 の画面で、下 48px がタスクバー
+    private static readonly Rectangle WorkArea = new(0, 0, 3440, 1392);
+
+    [Fact]
+    public void ClampIntoArea_OverTaskbar_MovesAboveIt()
+    {
+        // 実際に起きた位置：タスクバーに 47px 重なり、タスクバーの下に隠れた
+        var p = OverlayForm.ClampIntoArea(new Rectangle(2885, 1393, 229, 48), WorkArea);
+        Assert.Equal(new Point(2885, 1392 - 48), p);
+    }
+
+    [Fact]
+    public void ClampIntoArea_Inside_Unchanged()
+    {
+        Assert.Equal(new Point(100, 200), OverlayForm.ClampIntoArea(new Rectangle(100, 200, 229, 48), WorkArea));
+    }
+
+    [Fact]
+    public void ClampIntoArea_LargerThanArea_AlignsTopLeft()
+    {
+        var p = OverlayForm.ClampIntoArea(new Rectangle(-50, -10, 4000, 2000), new Rectangle(750, 1440, 1536, 816));
+        Assert.Equal(new Point(750, 1440), p);
+    }
+}

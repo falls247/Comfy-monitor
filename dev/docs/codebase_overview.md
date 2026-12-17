@@ -107,6 +107,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `CpuUtilityTests` | CPU 使用率はタスクマネージャーと同じく 100% で止める。NaN は null |
 | `CpuClockTests` | 実効クロックは基本クロック × % Processor Performance（100% 超えあり）。カウンタが取れない（0・NaN）ときは null |
 | `RowVisibilityTests`（`SystemMonitorTests` 内） | `Show*` と行の対応。全部オフなら ComfyUI の行を出す。最後の 1 行はメニューでオフにできない |
+| `OverlayPlacementTests` | オーバーレイを作業領域（タスクバーを除く範囲）の中へ押し戻す。実際に隠れた位置（タスクバーに 47px 重なる）を戻す。作業領域より大きいときは左上に揃える |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
 
 `dotnet test tests/ComfyMonitor.Tests` で実行する。
@@ -128,7 +129,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
   - `session ending` / `overlay: WM_QUERYENDSESSION`：Windows のサインアウト・シャットダウン・更新。
   - `launch` の後に `start skipped`：二重起動だったので、すぐ終わった。
 - エージェントのシェルから `Start-Process` で起動すると、セッションを閉じたときに一緒に止まることがある。動作確認で常駐させるときは `explorer.exe "<exe>"` で起動する（親が explorer になり、切り離される）。
-- 通知が来ないときは、まず `monitor.log` に `queue 1 -> 0` と `notify:` が出ているかを見る。出ているのに表示されない場合は、Windows 側（応答不可モード、通知設定）を疑う。
+- 通知が来ないときは、まず `monitor.log` に `queue 1 -> 0` と `notify:` が出ているかを見る。出ているのに表示されない場合は、Windows 側（応答不可モード、通知設定）を疑う。設定では応答不可がオフなのに、タスクバーの通知ボタンが「応答不可がオンです」のままになり、通知が捨てられていたことがある。タスクバー側のエクスプローラー（`Shell_TrayWnd` を持つプロセス）を再起動したら直った。フォルダーのウィンドウ用に別の explorer.exe が動いていることがあるので、PID を取り違えない。
 - CPU 使用率は、タスクマネージャーと同じ PDH の `% Processor Utility`（動いていた時間の割合 × クロックの上がり下がり）を、100% で止めて出す。以前の `GetSystemTimes`（`% Processor Time` 相当）は、ターボ中に体感より 10〜20 ポイント低く出ていた（実測：Utility 63〜68% に対して 47〜50%）。`GetSystemTimes` は、PDH が使えないときの代わりとして残している。その累計は約 15.6ms 刻みでしか進まないため、全コア合計で 100ms 分に満たない差は捨てて前回の値を出す（設定の反映で `PollAsync` が続けて走ったときに 0% や 100% に振れないように）。起動直後の 1 回は「CPU : --」になる。メモリは「全体 − 利用可能」で、タスクマネージャーの「使用中」とほぼ同じ。
 - 行はメニューの「表示する項目」で 1 行ずつ出し入れできる。残り 1 行の項目は無効になり、オフにできない。settings.json で全部 false にした場合は、ComfyUI の行だけ出す（空の窓はつかめず、右クリックもできなくなるため）。Temp の行を消すと、冷却待ちの表示（`冷却待ち <42°C`）も見えなくなる（通知は出る）。バーの目標値は行を消している間も更新するので、表示に戻したときに古い長さから動き出さない。
 - CPU のクロックは、PDH のカウンタを英語名で追加する（`PdhAddEnglishCounterW`）。`PdhAddCounter` だと、日本語の Windows ではカウンタ名も日本語でないと通らない。`% Processor Performance` はターボ中に 100 を超えるので、`PDH_FMT_NOCAP100` を付けて読む（付けないと 100 で頭打ちになり、基本クロックしか出ない）。WMI の `Win32_Processor.CurrentClockSpeed` は基本クロック（3600）のまま動かないので使わない。値は `_Total`（全コアの平均）。
@@ -140,6 +141,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - トレイアイコンは `GetHicon` で作ったハンドルを `DestroyIcon` しないと GDI リークになる。値が変わったときだけ作り直している。
 - 終了時に `_tray.Visible=false` にしないと、トレイにアイコンの残骸が残る。
 - Alt+ホイールで行の部分の透過度（`_opacity`）を変え、`OverlayOpacity` に保存する。Alt を離したときにシステムメニューのキー操作モードに入らないよう、`WndProc` で `SC_KEYMENU` を捨てている。
+- オーバーレイをタスクバーに重ねてはいけない。タスクバーも TopMost なので、2 つの上下は最後に前へ出た方で決まり、タスクバーが前に出るとオーバーレイがその下に隠れる（通知領域に格納されたように見える。`Visible` も `OverlayVisible` も true のまま）。そのため、ドラッグの後（`OnMouseDown`）、拡大の後、起動時に `KeepOnScreen` で作業領域の中へ押し戻す（計算は `ClampIntoArea`）。定期的に前面へ出し直す方法は、タスクバーと取り合ってちらつくので使わない。
 - オーバーレイには `WS_EX_NOACTIVATE` を付けていない。付けるとクリックしても前面化できず、Ctrl+ホイールを受け取れない。表示したときにフォーカスを奪わないよう `ShowWithoutActivation` を true にしている。
 - 温度のバーは、`TempBarMinC`（既定 30°C）を 0%、`TempBarMaxC`（既定 80°C）を 100% として長さを決める（`TempFraction`）。色は表示中の長さに合わせ、`HeatColor` で青→緑→赤と変わる。文字色の警告（橙・赤）は、これとは別に `TempWarnC` で決まる。
 - ETA は「直近の成功した 1 件の時間 × 残り件数」から、実行中の 1 件の経過時間を引いて求める。ワークフローや解像度が 1 件ごとに違うキューでは外れる。実行中の 1 件が推定時間を超えたら、その 1 件の残りは 0 とみなす。ETA の行のバーは、実行中の 1 件の推定進み具合を表す。
