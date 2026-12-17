@@ -53,6 +53,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `LifecycleLog.cs` | 起動（`launch`：版・親プロセス・引数）、未処理の例外、Windows からの終了要求、プロセスの終了を記録する。UI スレッドの例外はダイアログを出さずにログに書いて動き続ける |
 | `Format.cs` | 表示用の文字列を整形する（オーバーレイ、ツールチップ、通知で共用） |
 | `tests/ComfyMonitor.Tests/` | xUnit のテスト |
+| `build.bat` | テスト → `dotnet publish` で `publish\ComfyMonitor.exe` を作る。実行中の exe があれば止まる。ダブルクリックで起動したときだけ最後に `pause` する |
 | `assets/` | README に載せるオーバーレイの画像（作り方は改修レシピ） |
 
 ## 4. 処理の流れ

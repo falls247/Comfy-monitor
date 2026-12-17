@@ -33,6 +33,10 @@
 
 ## ビルドと起動
 
+ルートの `build.bat` をダブルクリックすると、テストを実行してから `publish\ComfyMonitor.exe` を作る（テストを飛ばすときは `build.bat notest`）。`publish\ComfyMonitor.exe` が実行中だと上書きできないので、先にトレイのメニューから終了しておく。
+
+手で実行する場合：
+
 ```powershell
 dotnet publish src/ComfyMonitor -c Release -p:PublishSingleFile=true -o publish
 .\publish\ComfyMonitor.exe

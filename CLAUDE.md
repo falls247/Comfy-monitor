@@ -18,6 +18,7 @@ dotnet test tests/ComfyMonitor.Tests --filter "FullyQualifiedName~QueueTrackerTe
 dotnet run --project src/ComfyMonitor                      # デバッグ実行
 dotnet run --project src/ComfyMonitor -- --startup         # 自動起動と同じ動き（トレイに格納したまま）
 dotnet publish src/ComfyMonitor -c Release -p:PublishSingleFile=true -o publish        # 単一の exe を publish\ に出す
+.\build.bat                                                # テスト → publish を一括で行う（notest でテストを飛ばす）
 ```
 
 - Lint（静的チェック）の仕組みは入れていない。ビルド時の警告ゼロを保つ。
