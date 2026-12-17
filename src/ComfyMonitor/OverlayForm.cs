@@ -674,20 +674,17 @@ internal sealed class OverlayForm : Form
     }
 
     /// <summary>
-    /// 作業領域（タスクバーを除いた範囲）からはみ出したら、中へ押し戻す。動かしたら true。
-    /// タスクバーも TopMost なので、重ねて置くとタスクバーが前に出たときに下へ隠れてしまう。
+    /// 拡大などで画面外にはみ出したら、画面の中へ押し戻す。
+    /// 作業領域ではなく画面全体に収めるので、タスクバーの上に重ねて置ける（隠れないようにするのは <see cref="TopmostKeeper"/>）。
     /// </summary>
-    private bool KeepOnScreen()
+    private void KeepOnScreen()
     {
-        var p = ClampIntoArea(Bounds, Screen.FromControl(this).WorkingArea);
-        if (p == Location)
+        var p = ClampIntoArea(Bounds, Screen.FromControl(this).Bounds);
+        if (p != Location)
         {
-            return false;
+            Location = p;
+            LocationCommitted?.Invoke(this, Location);
         }
-
-        Location = p;
-        LocationCommitted?.Invoke(this, Location);
-        return true;
     }
 
     /// <summary>bounds が area に収まる左上の位置。area より大きい辺は area の左端・上端に揃える。</summary>
@@ -702,8 +699,8 @@ internal sealed class OverlayForm : Form
         if (s.OverlayX is int x && s.OverlayY is int y)
         {
             var p = new Point(x, y);
-            // モニター構成が変わって画面外になった場合は既定位置へ戻す
-            if (Screen.AllScreens.Any(sc => sc.WorkingArea.Contains(p)))
+            // モニター構成が変わって画面外になった場合は既定位置へ戻す（タスクバーの上も画面内として扱う）
+            if (Screen.AllScreens.Any(sc => sc.Bounds.Contains(p)))
             {
                 return p;
             }
@@ -732,16 +729,23 @@ internal sealed class OverlayForm : Form
         const int HTCAPTION = 0x2;
         ReleaseCapture();
         SendMessage(Handle, WM_NCLBUTTONDOWN, HTCAPTION, IntPtr.Zero); // ドラッグ終了まで戻らない
-        if (!KeepOnScreen()) // タスクバーに重ねて離したら作業領域へ戻す（戻したときは保存済み）
-        {
-            LocationCommitted?.Invoke(this, Location);
-        }
+        LocationCommitted?.Invoke(this, Location);
+    }
+
+    // タスクバーも TopMost なので、タスクバーが前に出るとオーバーレイがその下に隠れる。ハンドルができたら見張りを始める
+    private TopmostKeeper? _topmostKeeper;
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        _topmostKeeper ??= new TopmostKeeper(this);
     }
 
     protected override void Dispose(bool disposing)
     {
         if (disposing)
         {
+            _topmostKeeper?.Dispose();
             _slideTimer.Dispose();
             _animTimer.Dispose();
             _playlist.Dispose();

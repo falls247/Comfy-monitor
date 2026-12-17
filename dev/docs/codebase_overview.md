@@ -39,6 +39,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `Thumbnail.cs` | プレビュー用の縮小画像の生成（`Create`）と、枠に収めるサイズの計算（`Fit`） |
 | `PreviewPlaylist.cs` | スライドする画像の並びと位置。削除された画像を参照で 1 枚ずつ外せる（UI 非依存） |
 | `LayeredWindow.cs` | `UpdateLayeredWindow` のラッパー。ピクセルごとのα値でオーバーレイを画面に出す |
+| `TopmostKeeper.cs` | オーバーレイをタスクバーの上に重ねて置いたとき、タスクバーの下に隠れたら前へ戻す。前面のウィンドウが変わったとき（WinEvent）と 0.5 秒ごとに重なり順を調べる。隠れたかどうかの判定（`FindCoveringTaskbar`）は UI 非依存 |
 | `EtaEstimator.cs` | 直近の成功した 1 件の実行時間から、キューの残り時間と終了時刻を推定する（UI 非依存） |
 | `CoolDownTracker.cs` | キュー完了後、GPU 温度が `CoolDownTempC` を下回ったら 1 回だけ知らせる（UI 非依存） |
 | `BarAnimator.cs` | バーの表示値を目標値へ指数的に近づける（UI 非依存） |
@@ -67,6 +68,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - 処理はすべて UI スレッドで動く（`System.Windows.Forms.Timer` と、await 後に UI のコンテキストへ戻る仕組み）。`ComfyClient` の中だけが `ConfigureAwait(false)` で、呼び出し側は UI のコンテキストに戻る。
 - `_polling` フラグで、前の取得が終わる前に次が始まらないようにしている。HTTP のタイムアウトは 5 秒。
 - NVML の呼び出しは同期だが一瞬で終わるので、UI スレッドで呼んでよい。`SystemMonitor` も同じ。
+- `TopmostKeeper` の WinEvent（`WINEVENT_OUTOFCONTEXT`）のコールバックは、フックを登録した UI スレッドのメッセージループで届く。コールバックのデリゲートはフィールドに持って、GC に回収させない。
 - 画像のデコードと縮小だけは `Task.Run` で行う。`_previewLoading` で同時に 1 本しか走らせない。終了時は `_shutdown` でキャンセルする。読み込みが終わった時点で OFF・終了・履歴削除になっていたら、結果は捨てる。
 - `AdvanceSlideAsync` は存在確認を await する。戻ってきたら `PreviewPlaylist.Generation` を比べ、その間に並びが差し替わっていたら何もしない。`_checkingSlide` で同時に 1 本しか走らせない。
 
@@ -109,7 +111,8 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `CpuUtilityTests` | CPU 使用率はタスクマネージャーと同じく 100% で止める。NaN は null |
 | `CpuClockTests` | 実効クロックは基本クロック × % Processor Performance（100% 超えあり）。カウンタが取れない（0・NaN）ときは null |
 | `RowVisibilityTests`（`SystemMonitorTests` 内） | `Show*` と行の対応。全部オフなら ComfyUI の行を出す。最後の 1 行はメニューでオフにできない |
-| `OverlayPlacementTests` | オーバーレイを作業領域（タスクバーを除く範囲）の中へ押し戻す。実際に隠れた位置（タスクバーに 47px 重なる）を戻す。作業領域より大きいときは左上に揃える |
+| `TopmostKeeperTests` | オーバーレイより上にあって重なっているタスクバー（`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`）を見つける。重ならなければ何もしない。複数あれば一番上のもの |
+| `OverlayPlacementTests` | 位置の補正は画面全体を基準にする。タスクバーの上の位置は動かさず、画面の外だけ押し戻す |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
 
 `dotnet test tests/ComfyMonitor.Tests` で実行する。
@@ -131,7 +134,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
   - `session ending` / `overlay: WM_QUERYENDSESSION`：Windows のサインアウト・シャットダウン・更新。
   - `launch` の後に `start skipped`：二重起動だったので、すぐ終わった。
 - エージェントのシェルから `Start-Process` で起動すると、セッションを閉じたときに一緒に止まることがある。動作確認で常駐させるときは `explorer.exe "<exe>"` で起動する（親が explorer になり、切り離される）。
-- 通知が来ないときは、まず `monitor.log` に `queue 1 -> 0` と `notify:` が出ているかを見る。出ているのに表示されない場合は、Windows 側（応答不可モード、通知設定）を疑う。設定では応答不可がオフなのに、タスクバーの通知ボタンが「応答不可がオンです」のままになり、通知が捨てられていたことがある。タスクバー側のエクスプローラー（`Shell_TrayWnd` を持つプロセス）を再起動したら直った。フォルダーのウィンドウ用に別の explorer.exe が動いていることがあるので、PID を取り違えない。
+- 通知が来ないときは、まず `monitor.log` に `queue 1 -> 0` と `notify:` が出ているかを見る。出ているのに表示されない場合は、Windows 側（応答不可モード、通知設定）を疑う。
 - CPU 使用率は、タスクマネージャーと同じ PDH の `% Processor Utility`（動いていた時間の割合 × クロックの上がり下がり）を、100% で止めて出す。以前の `GetSystemTimes`（`% Processor Time` 相当）は、ターボ中に体感より 10〜20 ポイント低く出ていた（実測：Utility 63〜68% に対して 47〜50%）。`GetSystemTimes` は、PDH が使えないときの代わりとして残している。その累計は約 15.6ms 刻みでしか進まないため、全コア合計で 100ms 分に満たない差は捨てて前回の値を出す（設定の反映で `PollAsync` が続けて走ったときに 0% や 100% に振れないように）。起動直後の 1 回は「CPU : --」になる。メモリは「全体 − 利用可能」で、タスクマネージャーの「使用中」とほぼ同じ。
 - 行はメニューの「表示する項目」で 1 行ずつ出し入れできる。残り 1 行の項目は無効になり、オフにできない。settings.json で全部 false にした場合は、ComfyUI の行だけ出す（空の窓はつかめず、右クリックもできなくなるため）。Temp の行を消すと、冷却待ちの表示（`冷却待ち <42°C`）も見えなくなる（通知は出る）。バーの目標値は行を消している間も更新するので、表示に戻したときに古い長さから動き出さない。
 - CPU のクロックは、PDH のカウンタを英語名で追加する（`PdhAddEnglishCounterW`）。`PdhAddCounter` だと、日本語の Windows ではカウンタ名も日本語でないと通らない。`% Processor Performance` はターボ中に 100 を超えるので、`PDH_FMT_NOCAP100` を付けて読む（付けないと 100 で頭打ちになり、基本クロックしか出ない）。WMI の `Win32_Processor.CurrentClockSpeed` は基本クロック（3600）のまま動かないので使わない。値は `_Total`（全コアの平均）。
@@ -143,8 +146,9 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - トレイアイコンは `GetHicon` で作ったハンドルを `DestroyIcon` しないと GDI リークになる。値が変わったときだけ作り直している。
 - 終了時に `_tray.Visible=false` にしないと、トレイにアイコンの残骸が残る。
 - Alt+ホイールで行の部分の透過度（`_opacity`）を変え、`OverlayOpacity` に保存する。Alt を離したときにシステムメニューのキー操作モードに入らないよう、`WndProc` で `SC_KEYMENU` を捨てている。
-- オーバーレイをタスクバーに重ねてはいけない。タスクバーも TopMost なので、2 つの上下は最後に前へ出た方で決まり、タスクバーが前に出るとオーバーレイがその下に隠れる（通知領域に格納されたように見える。`Visible` も `OverlayVisible` も true のまま）。そのため、ドラッグの後（`OnMouseDown`）、拡大の後、起動時に `KeepOnScreen` で作業領域の中へ押し戻す（計算は `ClampIntoArea`）。定期的に前面へ出し直す方法は、タスクバーと取り合ってちらつくので使わない。
-- トレイアイコンでオーバーレイを出し入れするのは、左ダブルクリック（`MouseDoubleClick`）。1 回のクリックにしていたときは、通知領域の近くを操作しただけで隠れることがあった。出し入れしたときは `overlay: 表示` / `overlay: 非表示` をログに書く。
+- オーバーレイはタスクバーの上に重ねて置ける（ユーザーはそこに置いて使う）。位置の補正（`KeepOnScreen`、起動時の `InitialLocation`）は作業領域ではなく画面全体（`Screen.Bounds`）を基準にする。作業領域にすると、タスクバーの上に置いても次の起動や拡大で押し出してしまう（一度そう作って取り消した）。
+- タスクバーもオーバーレイも TopMost なので、2 つの上下は最後に前へ出た方で決まる。ブラウザなどを操作するとタスクバーが前に出て、オーバーレイがその下に隠れる（通知領域に格納されたように見える。`Visible` は true のまま）。`TopmostKeeper` が、前面のウィンドウが変わったときと 0.5 秒ごとに重なり順を調べ、重なるタスクバーが上にあれば、オーバーレイをタスクバーのすぐ上へ移す。最前面（`HWND_TOPMOST`）へは移さない。タスクバーから開いたカレンダーや通知の画面まで隠してしまうため。スタートメニューと検索はタスクバーとは別のウィンドウで上に来るので、開いている間はオーバーレイが隠れる（ユーザーが許容した）。戻したことは 1 分に 1 回まで `overlay: タスクバーの下に隠れたので前へ戻した（N 回）` とログに書く。
+- トレイアイコンの左クリック（1 回）でオーバーレイを出し入れする。ダブルクリックにする案は、ユーザーの判断で取り消した。出し入れしたときは `overlay: 表示` / `overlay: 非表示` をログに書く（オーバーレイが消えたとき、自分で隠したのか、タスクバーの下に隠れたのかを見分けるため）。
 - オーバーレイには `WS_EX_NOACTIVATE` を付けていない。付けるとクリックしても前面化できず、Ctrl+ホイールを受け取れない。表示したときにフォーカスを奪わないよう `ShowWithoutActivation` を true にしている。
 - 温度のバーは、`TempBarMinC`（既定 30°C）を 0%、`TempBarMaxC`（既定 80°C）を 100% として長さを決める（`TempFraction`）。色は表示中の長さに合わせ、`HeatColor` で青→緑→赤と変わる。文字色の警告（橙・赤）は、これとは別に `TempWarnC` で決まる。
 - ETA は「直近の成功した 1 件の時間 × 残り件数」から、実行中の 1 件の経過時間を引いて求める。ワークフローや解像度が 1 件ごとに違うキューでは外れる。実行中の 1 件が推定時間を超えたら、その 1 件の残りは 0 とみなす。ETA の行のバーは、実行中の 1 件の推定進み具合を表す。
