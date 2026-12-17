@@ -108,7 +108,8 @@ internal sealed class TrayAppContext : ApplicationContext
             Text = "ComfyUI Monitor",
             Visible = true,
         };
-        _tray.MouseClick += (_, e) =>
+        // 1 回のクリックだと、通知領域の近くを操作したときに誤って隠してしまうのでダブルクリックにする
+        _tray.MouseDoubleClick += (_, e) =>
         {
             if (e.Button == MouseButtons.Left)
             {
@@ -589,6 +590,7 @@ internal sealed class TrayAppContext : ApplicationContext
             _overlay.Hide();
         }
 
+        AppLog.Write(show ? "overlay: 表示" : "overlay: 非表示（トレイのダブルクリックかメニュー）");
         _overlayItem.Checked = show;
         _settings.OverlayVisible = show;
         _settings.Save();
