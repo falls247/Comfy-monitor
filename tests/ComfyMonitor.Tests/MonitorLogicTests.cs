@@ -645,4 +645,21 @@ public class OverlayPlacementTests
     {
         Assert.Equal(new Point(3440 - 229, 1440 - 48), OverlayForm.ClampIntoArea(new Rectangle(3300, 1430, 229, 48), Screen1));
     }
+
+    [Fact]
+    public void ClampIntoArea_LeftOnRemovedMonitor_BroughtToRemainingScreen()
+    {
+        // 右側に置いた外部モニター（x=3440〜）を外すと、窓は残った画面の外に取り残される。最寄りの画面の端へ戻す
+        Assert.Equal(new Point(3440 - 229, 1000), OverlayForm.ClampIntoArea(new Rectangle(5000, 1000, 229, 48), Screen1));
+        // 左側・上側に置いていた場合（座標が負）も同じ
+        Assert.Equal(new Point(0, 0), OverlayForm.ClampIntoArea(new Rectangle(-1500, -900, 229, 48), Screen1));
+    }
+
+    [Fact]
+    public void ClampIntoArea_SmallerReplacementMonitor_FitsInside()
+    {
+        // 付け替えたモニターの解像度が小さく、元の位置が新しい画面の外になる場合
+        var small = new Rectangle(3440, 0, 1920, 1080);
+        Assert.Equal(new Point(3440 + 1920 - 229, 1080 - 48), OverlayForm.ClampIntoArea(new Rectangle(6500, 1392, 229, 48), small));
+    }
 }

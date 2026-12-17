@@ -54,6 +54,9 @@ internal sealed class OverlayForm : Form
 
     // プレビュー。画像はユーザーがいつ削除してもおかしくないので、切り替えの直前に存在を確かめ、消えていれば外す
     private readonly System.Windows.Forms.Timer _slideTimer = new();
+
+    // 画面構成が変わった後、落ち着いてから位置を確かめるための 1 回だけのタイマー（WM_DISPLAYCHANGE で起こす）
+    private readonly System.Windows.Forms.Timer _displayTimer = new() { Interval = 1000 };
     private readonly PreviewPlaylist<PreviewItem> _playlist = new();
     private Func<ImageRef, Task<bool?>>? _imageExists;
     private bool _checkingSlide;
@@ -86,6 +89,7 @@ internal sealed class OverlayForm : Form
         _slideTimer.Tick += async (_, _) => await AdvanceSlideAsync();
         _bars.TimeConstantMs = BarAnimator.TimeConstantFor(settings.PollIntervalMs);
         _animTimer.Tick += (_, _) => AnimateBars();
+        _displayTimer.Tick += (_, _) => OnDisplayChanged();
         UpdateView(null, null, null, null, settings.TempWarnC, null, false, DateTimeOffset.Now,
             default, settings.GetVisibleRows());
         Location = InitialLocation(settings, Size);
@@ -115,6 +119,15 @@ internal sealed class OverlayForm : Form
         if (m.Msg == WM_SYSCOMMAND && ((int)m.WParam & 0xFFF0) == SC_KEYMENU)
         {
             return;
+        }
+
+        // モニターの抜き差し・解像度や配置の変更。外したモニターの座標に取り残されると、表示しても見えなくなる。
+        // 変更直後は Windows がウィンドウを並べ直している途中で、通知も続けて来るので、落ち着いてから位置を確かめる
+        const int WM_DISPLAYCHANGE = 0x007E;
+        if (m.Msg == WM_DISPLAYCHANGE)
+        {
+            _displayTimer.Stop();
+            _displayTimer.Start();
         }
 
         // ほかのプログラムや Windows が閉じさせようとしたときの手がかり（終了時の Close() でも WM_CLOSE は来る）
@@ -486,7 +499,33 @@ internal sealed class OverlayForm : Form
     protected override void OnVisibleChanged(EventArgs e)
     {
         base.OnVisibleChanged(e);
+        if (Visible)
+        {
+            KeepOnScreen(); // 隠している間にモニターが変わっていても、表示したら必ず画面の中に出す
+        }
+
         Render(); // 非表示の間は描画していないので、表示した時に最新の状態を描く
+    }
+
+    private void OnDisplayChanged()
+    {
+        _displayTimer.Stop();
+        var before = Location;
+        KeepOnScreen();
+        AppLog.Write(before == Location
+            ? $"overlay: 画面構成が変わった（位置 {Location.X},{Location.Y} のまま）"
+            : $"overlay: 画面構成が変わったので画面内へ移した（{before.X},{before.Y} -> {Location.X},{Location.Y}）");
+        Render();
+    }
+
+    // DPI の違うモニターへ移ると、WinForms が Windows の提案する大きさへウィンドウを変える。
+    // レイヤードウィンドウの大きさは自前のレイアウトで決めるので、元に戻してから画面内に収める
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        ApplyLayout();
+        KeepOnScreen();
+        Render();
     }
 
     /// <summary>全体を 32bit ARGB のビットマップに描き、UpdateLayeredWindow で画面に出す。</summary>
@@ -748,6 +787,7 @@ internal sealed class OverlayForm : Form
             _topmostKeeper?.Dispose();
             _slideTimer.Dispose();
             _animTimer.Dispose();
+            _displayTimer.Dispose();
             _playlist.Dispose();
             _previewLayer?.Dispose();
             _font.Dispose();
