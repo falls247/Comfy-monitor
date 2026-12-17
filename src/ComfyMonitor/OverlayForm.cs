@@ -25,7 +25,7 @@ internal sealed class OverlayForm : Form
 
     private const float BaseFontSize = 10f;
     private const int RowChars = 30; // 等幅フォントで幅を固定し、値の変化で窓が伸び縮みしないようにする
-    internal const double MinScale = 0.6;
+    internal const double MinScale = 0.5; // 標準（1.0）の半分。タスクバーの高さに収まるように
     internal const double MaxScale = 3.0;
 
     /// <summary>

@@ -116,7 +116,7 @@ public class OverlayScaleTests
     [InlineData(1.0, 120, 1.1)]
     [InlineData(1.0, -120, 0.91)]
     [InlineData(2.9, 240, 3.0)]   // 上限で止まる
-    [InlineData(0.62, -120, 0.6)] // 下限で止まる
+    [InlineData(0.52, -120, 0.5)] // 下限（標準の半分）で止まる
     public void NextScale_StepsAndClamps(double current, int delta, double expected)
     {
         Assert.Equal(expected, OverlayForm.NextScale(current, delta), 2);
@@ -557,6 +557,23 @@ public class SystemMonitorTests
         Assert.False(OverlayRowSet.CanHide(OverlayRows.Temp, OverlayRows.Temp));
         Assert.True(OverlayRowSet.CanHide(OverlayRows.Temp | OverlayRows.Gpu, OverlayRows.Temp));
         Assert.True(OverlayRowSet.CanHide(OverlayRows.Temp, OverlayRows.Gpu)); // オフの行（オンに戻す操作）はいつでも選べる
+    }
+
+    [Fact]
+    public void Preview_IsARowButNotCountedAsText()
+    {
+        // プレビューも「表示する項目」の 1 つ。settings.json のキーは互換のため PreviewEnabled のまま
+        var s = AppSettings.Parse("""{"PreviewEnabled": false}""")!;
+        Assert.False(s.GetVisibleRows().HasFlag(OverlayRows.Preview));
+        s.SetRowVisible(OverlayRows.Preview, true);
+        Assert.True(s.PreviewEnabled);
+
+        // 文字の行が 1 行とプレビューのとき：プレビューは消せるが、文字の最後の 1 行は消せない
+        var v = OverlayRows.Cpu | OverlayRows.Preview;
+        Assert.True(OverlayRowSet.CanHide(v, OverlayRows.Preview));
+        Assert.False(OverlayRowSet.CanHide(v, OverlayRows.Cpu));
+        // 文字の行が無ければ ComfyUI の行を足す（プレビューはそのまま）
+        Assert.Equal(OverlayRows.Queue | OverlayRows.Preview, OverlayRowSet.Effective(OverlayRows.Preview));
     }
 }
 

@@ -29,7 +29,7 @@ internal sealed class AppSettings
     public bool ShowGpu { get; set; } = true;
     public bool ShowVram { get; set; } = true;
     public bool ShowTemp { get; set; } = true;
-    public bool PreviewEnabled { get; set; } = true;
+    public bool PreviewEnabled { get; set; } = true; // 「表示する項目」の「画像プレビュー」（OverlayRows.Preview）
     public double PreviewIntervalSec { get; set; } = 3.0;
     public int PreviewMaxImages { get; set; } = 32;
 
@@ -118,6 +118,7 @@ internal sealed class AppSettings
         OverlayRows.Gpu => ShowGpu,
         OverlayRows.Vram => ShowVram,
         OverlayRows.Temp => ShowTemp,
+        OverlayRows.Preview => PreviewEnabled,
         _ => throw new ArgumentOutOfRangeException(nameof(row), row, "1 行だけを指定する"),
     };
 
@@ -133,6 +134,7 @@ internal sealed class AppSettings
             case OverlayRows.Gpu: ShowGpu = visible; break;
             case OverlayRows.Vram: ShowVram = visible; break;
             case OverlayRows.Temp: ShowTemp = visible; break;
+            case OverlayRows.Preview: PreviewEnabled = visible; break;
             default: throw new ArgumentOutOfRangeException(nameof(row), row, "1 行だけを指定する");
         }
     }

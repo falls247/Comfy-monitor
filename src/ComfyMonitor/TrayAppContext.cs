@@ -21,7 +21,6 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly NotifyIcon _tray;
     private readonly OverlayForm _overlay;
     private readonly ToolStripMenuItem _overlayItem;
-    private readonly ToolStripMenuItem _previewItem;
     private readonly ToolStripMenuItem _startupItem;
     private readonly Dictionary<OverlayRows, ToolStripMenuItem> _rowItems = [];
     private readonly System.Windows.Forms.Timer _timer;
@@ -54,10 +53,6 @@ internal sealed class TrayAppContext : ApplicationContext
         {
             Checked = settings.OverlayVisible,
         };
-        _previewItem = new ToolStripMenuItem("プレビューを表示", null, (_, _) => TogglePreview())
-        {
-            Checked = settings.PreviewEnabled,
-        };
         _startupItem = new ToolStripMenuItem("Windows 起動時に開始", null, (_, _) => ToggleStartup());
         var rowsMenu = new ToolStripMenuItem("表示する項目");
         foreach (var (row, label) in OverlayRowSet.MenuItems)
@@ -79,7 +74,6 @@ internal sealed class TrayAppContext : ApplicationContext
 
         var menu = new ContextMenuStrip();
         menu.Items.Add(_overlayItem);
-        menu.Items.Add(_previewItem);
         menu.Items.Add(rowsMenu);
         menu.Items.Add("ComfyUI を開く", null, (_, _) => OpenUrl(_settings.BaseUrl));
         menu.Items.Add(new ToolStripSeparator());
@@ -322,16 +316,6 @@ internal sealed class TrayAppContext : ApplicationContext
         _overlay.SetSlideInterval(sec);
     }
 
-    private void TogglePreview()
-    {
-        bool enabled = !_settings.PreviewEnabled;
-        _settings.PreviewEnabled = enabled;
-        _settings.Save();
-        _previewItem.Checked = enabled;
-        _previewPromptId = null; // ON に戻したとき、次のポーリングで読み直す
-        _overlay.SetPreviewEnabled(enabled);
-    }
-
     /// <summary>
     /// 完了と冷却完了の通知を出す。同じポーリングで両方起きた（完了した時点ですでに冷えていた）ときは 1 回にまとめる。
     /// 通知を続けて出すと、後の通知で前の通知が消えるため。
@@ -388,6 +372,12 @@ internal sealed class TrayAppContext : ApplicationContext
         _settings.SetRowVisible(row, show);
         _settings.Save();
         UpdateRowItems();
+        if (row == OverlayRows.Preview)
+        {
+            _previewPromptId = null; // ON に戻したとき、次のポーリングで読み直す
+            _overlay.SetPreviewEnabled(show);
+        }
+
         _ = PollAsync();
     }
 
@@ -436,7 +426,6 @@ internal sealed class TrayAppContext : ApplicationContext
 
         if (old.PreviewEnabled != _settings.PreviewEnabled)
         {
-            _previewItem.Checked = _settings.PreviewEnabled;
             _previewPromptId = null;
             _overlay.SetPreviewEnabled(_settings.PreviewEnabled);
         }

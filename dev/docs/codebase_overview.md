@@ -46,7 +46,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `HistoryParser.cs` | history の `status.messages` のタイムスタンプ差から処理時間を出す |
 | `QueueTracker.cs` | キュー数が「>0 → 0」に変わったことを検知し、件数と経過時間をまとめる |
 | `NvmlGpuMonitor.cs` | NVML（NVIDIA Management Library）で GPU 使用率、VRAM、温度を取る |
-| `OverlayRows.cs` | オーバーレイの行のフラグと、メニューの並び（`OverlayRowSet.MenuItems`）。全部オフのときの扱い（`Effective`）と、最後の 1 行をオフにさせない判定（`CanHide`）（UI 非依存） |
+| `OverlayRows.cs` | オーバーレイの行のフラグと、メニューの並び（`OverlayRowSet.MenuItems`）。画像プレビューも `Preview` として行と同じに扱う（`Text` は文字の行だけ）。文字の行が全部オフのときの扱い（`Effective`）と、文字の最後の 1 行をオフにさせない判定（`CanHide`）（UI 非依存） |
 | `SystemMonitor.cs` | CPU 使用率（PDH の `% Processor Utility`。取れなければ `GetSystemTimes` の前回との差、`CpuPercent`）、実効クロック（PDH の `Processor Frequency` × `% Processor Performance`、`EffectiveGhz`）、物理メモリの使用量（`GlobalMemoryStatusEx`）を取る。PDH のクエリを持つので `Dispose` する |
 | `SettingsWatcher.cs` | settings.json の変更を監視し、外部で編集した内容を UI スレッドで `TrayAppContext.ApplySettings` に渡す |
 | `AppLog.cs` | `%APPDATA%\ComfyMonitor\monitor.log` に、キュー数の変化・通知・例外を追記する（1MB で 1 世代だけ回す）。各行に `[PID]` を付ける。どのスレッドから呼んでもよい |
@@ -106,12 +106,12 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `SettingsReloadTests` | 範囲の補正、書かれていない項目は既定値、壊れた JSON は null、`CopyFrom` が全項目を写す |
 | `CoolDownResumeTests` | 起動時の冷却待ちの引き継ぎ（最近終わっていて、まだ熱いときだけ）。`DescribeChanges` の書式 |
 | `SinceFinishedTests` | キューが空のときの ETA 欄（完了 +経過時間（終了時刻））。時計がずれていてもマイナスにしない |
-| `OverlayScaleTests` | Ctrl+ホイール 1 ノッチで 10% ずつ拡大縮小し、0.6〜3.0 倍の範囲に収める |
+| `OverlayScaleTests` | Ctrl+ホイール 1 ノッチで 10% ずつ拡大縮小し、0.5〜3.0 倍の範囲に収める（下限は標準の半分） |
 | `PreviewPlaylistTests` | 削除された画像を外すとき、表示中の位置を保ち、外した画像を破棄する。最後の 1 枚まで外しても落ちない |
 | `SystemMonitorTests` | CPU 使用率は idle の差 ÷（kernel の差 + user の差）で出す。差が 100ms 分に満たないときと逆行のときは null。`Show*` はキーが無ければ true |
 | `CpuUtilityTests` | CPU 使用率はタスクマネージャーと同じく 100% で止める。NaN は null |
 | `CpuClockTests` | 実効クロックは基本クロック × % Processor Performance（100% 超えあり）。カウンタが取れない（0・NaN）ときは null |
-| `RowVisibilityTests`（`SystemMonitorTests` 内） | `Show*` と行の対応。全部オフなら ComfyUI の行を出す。最後の 1 行はメニューでオフにできない |
+| `RowVisibilityTests`（`SystemMonitorTests` 内） | `Show*` と行の対応（プレビューは `PreviewEnabled`）。文字の行が全部オフなら ComfyUI の行を足す。文字の最後の 1 行はメニューでオフにできない。プレビューはいつでもオフにできる |
 | `TopmostKeeperTests` | オーバーレイより上にあって重なっているタスクバー（`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`）を見つける。重ならなければ何もしない。複数あれば一番上のもの |
 | `OverlayPlacementTests` | 位置の補正は画面全体を基準にする。タスクバーの上の位置は動かさず、画面の外だけ押し戻す。外したモニターや小さいモニターの座標に残った窓は、残った画面の中へ戻す |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
@@ -137,7 +137,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - エージェントのシェルから `Start-Process` で起動すると、セッションを閉じたときに一緒に止まることがある。動作確認で常駐させるときは `explorer.exe "<exe>"` で起動する（親が explorer になり、切り離される）。
 - 通知が来ないときは、まず `monitor.log` に `queue 1 -> 0` と `notify:` が出ているかを見る。出ているのに表示されない場合は、Windows 側（応答不可モード、通知設定）を疑う。
 - CPU 使用率は、タスクマネージャーと同じ PDH の `% Processor Utility`（動いていた時間の割合 × クロックの上がり下がり）を、100% で止めて出す。以前の `GetSystemTimes`（`% Processor Time` 相当）は、ターボ中に体感より 10〜20 ポイント低く出ていた（実測：Utility 63〜68% に対して 47〜50%）。`GetSystemTimes` は、PDH が使えないときの代わりとして残している。その累計は約 15.6ms 刻みでしか進まないため、全コア合計で 100ms 分に満たない差は捨てて前回の値を出す（設定の反映で `PollAsync` が続けて走ったときに 0% や 100% に振れないように）。起動直後の 1 回は「CPU : --」になる。メモリは「全体 − 利用可能」で、タスクマネージャーの「使用中」とほぼ同じ。
-- 行はメニューの「表示する項目」で 1 行ずつ出し入れできる。残り 1 行の項目は無効になり、オフにできない。settings.json で全部 false にした場合は、ComfyUI の行だけ出す（空の窓はつかめず、右クリックもできなくなるため）。Temp の行を消すと、冷却待ちの表示（`冷却待ち <42°C`）も見えなくなる（通知は出る）。バーの目標値は行を消している間も更新するので、表示に戻したときに古い長さから動き出さない。
+- 行と画像プレビューはメニューの「表示する項目」で 1 つずつ出し入れできる（以前はプレビューだけ別の項目「プレビューを表示」だった。Issue #10 で統合。settings.json のキーは互換のため `PreviewEnabled` のまま）。文字の行が残り 1 行になると、その項目は無効になり、オフにできない。settings.json で文字の行を全部 false にした場合は、ComfyUI の行を足す（空の窓はつかめず、右クリックもできなくなるため）。Temp の行を消すと、冷却待ちの表示（`冷却待ち <42°C`）も見えなくなる（通知は出る）。バーの目標値は行を消している間も更新するので、表示に戻したときに古い長さから動き出さない。
 - CPU のクロックは、PDH のカウンタを英語名で追加する（`PdhAddEnglishCounterW`）。`PdhAddCounter` だと、日本語の Windows ではカウンタ名も日本語でないと通らない。`% Processor Performance` はターボ中に 100 を超えるので、`PDH_FMT_NOCAP100` を付けて読む（付けないと 100 で頭打ちになり、基本クロックしか出ない）。WMI の `Win32_Processor.CurrentClockSpeed` は基本クロック（3600）のまま動かないので使わない。値は `_Total`（全コアの平均）。
 - バーの色は、ETA が青緑、CPU が橙、MEM が桃、GPU が青、VRAM が紫。VRAM・MEM が多いときの警告色も橙系なので、CPU のバーと並ぶと似て見えることがある。
 - CPU 温度は未対応。Windows 標準で管理者権限なしに読める ACPI の温度ゾーン（`\Thermal Zone Information(*)\Temperature`）は、このマザーボードでは 301K（27.85°C）の固定値で、負荷をかけても変わらない。本物の値はカーネルドライバと管理者権限が要る（LibreHardwareMonitor などが常駐していれば、その WMI から読む方法はある）。
