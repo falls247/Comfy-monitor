@@ -16,7 +16,15 @@ internal enum OverlayRows
     /// <summary>画像プレビューの枠。settings.json では互換のため <c>PreviewEnabled</c> で持つ。</summary>
     Preview = 1 << 8,
 
-    /// <summary>文字の行（プレビュー以外）。</summary>
+    /// <summary>物理ディスクの行（ディスクごとに出し入れする。settings.json の ShowDisks）。</summary>
+    Disk = 1 << 9,
+    /// <summary>通信量の行（settings.json の ShowNetwork）。</summary>
+    Net = 1 << 10,
+
+    /// <summary>
+    /// いつも出せる文字の行。ディスク（抜き差しで無くなることがある）・通信量・プレビューは含めない。
+    /// 窓が空にならないよう、このうち最低 1 行は出す。
+    /// </summary>
     Text = Queue | Last | Eta | Cpu | Mem | Gpu | Vram | Temp,
 }
 

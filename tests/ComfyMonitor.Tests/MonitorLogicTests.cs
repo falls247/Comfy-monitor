@@ -745,3 +745,65 @@ public class DisplayModeTests
         Assert.False(OverlayMode.IsDoubleClick(1000, new Point(50, 50), 1200, new Point(80, 50), 500, size)); // ドラッグで動いた
     }
 }
+
+public class IoMonitorTests
+{
+    [Fact]
+    public void Settings_DiskAndNetworkRowsHiddenByDefault()
+    {
+        // 更新しても、ディスクと通信量の行は勝手に増えない（オーナーの決定）
+        var s = AppSettings.Parse("""{"Port": 8188}""")!;
+        Assert.False(s.GetVisibleRows().HasFlag(OverlayRows.Disk));
+        Assert.False(s.GetVisibleRows().HasFlag(OverlayRows.Net));
+        Assert.Equal("", s.NetworkAdapter);
+
+        var on = AppSettings.Parse("""{"ShowDisks": ["0 C:", "", "0 C:"], "ShowNetwork": true}""")!;
+        Assert.Equal(["0 C:"], on.ShowDisks); // 空と重複は捨てる
+        Assert.True(on.GetVisibleRows().HasFlag(OverlayRows.Disk | OverlayRows.Net));
+        // ディスクや通信量の行は「いつも出せる行」に数えない（ディスクを外すと窓が空になるため）
+        Assert.Equal(OverlayRows.Disk | OverlayRows.Queue, OverlayRowSet.Effective(OverlayRows.Disk));
+    }
+
+    [Fact]
+    public void DescribeChanges_ComparesArraysByContent()
+    {
+        var a = AppSettings.Parse("""{"ShowDisks": ["0 C:"]}""")!;
+        var b = AppSettings.Parse("""{"ShowDisks": ["0 C:"]}""")!;
+        Assert.Equal("変更なし", TrayAppContext.DescribeChanges(a, b));
+        b.ShowDisks = ["0 C:", "1 D:"];
+        Assert.Equal("ShowDisks [0 C:] -> [0 C:, 1 D:]", TrayAppContext.DescribeChanges(a, b));
+    }
+
+    [Theory]
+    [InlineData(0, "0B")]
+    [InlineData(999, "999B")]
+    [InlineData(1000, "1.0K")]
+    [InlineData(10 * 1024, "10K")]
+    [InlineData(12.3 * 1024 * 1024, "12M")]
+    [InlineData(5.25 * 1024 * 1024, "5.3M")]
+    [InlineData(2.0 * 1024 * 1024 * 1024 * 1024, "2048G")] // G より上は無いので G のまま
+    [InlineData(-5, "0B")]
+    public void Rate_FitsInFiveCharsUpToTerabyte(double bps, string expected)
+    {
+        Assert.Equal(expected, Format.Rate(bps));
+    }
+
+    [Fact]
+    public void DiskAndAdapterNames()
+    {
+        Assert.Equal("C:D:", IoMonitor.DiskLabel("0 C: D:"));
+        Assert.Equal("Disk2", IoMonitor.DiskLabel("2"));
+        // PDH はアダプタ名の ( ) # / を置き換えたインスタンス名にする
+        Assert.Equal("Intel[R] Wi-Fi 6 AX201 160MHz _2", IoMonitor.PdhInstanceName("Intel(R) Wi-Fi 6 AX201 160MHz #2"));
+    }
+
+    [Fact]
+    public void ActiveTimeAndNetFraction()
+    {
+        Assert.Equal(25, IoMonitor.DiskActivePercent(75));
+        Assert.Equal(0, IoMonitor.DiskActivePercent(103)); // % Idle Time は 100 を超えることがある
+        // 1Gbps のリンクで受信 62.5MB/s（500Mbps）なら半分。送受信の多いほうで決める
+        Assert.Equal(0.5, IoMonitor.NetFraction(62_500_000, 1_000, 1e9), 6);
+        Assert.Equal(0, IoMonitor.NetFraction(1e6, 1e6, null)); // リンク速度が分からなければ 0
+    }
+}

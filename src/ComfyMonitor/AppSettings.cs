@@ -32,6 +32,10 @@ internal sealed class AppSettings
     public bool ShowGpu { get; set; } = true;
     public bool ShowVram { get; set; } = true;
     public bool ShowTemp { get; set; } = true;
+    // ディスク（PDH のインスタンス名、例「0 C:」）と通信量の行。どちらも既定は出さない
+    public string[] ShowDisks { get; set; } = [];
+    public bool ShowNetwork { get; set; } = false;
+    public string NetworkAdapter { get; set; } = ""; // 空なら既定の通信経路のアダプタ。「Wi-Fi」など接続の名前か、製品名で固定できる
     public bool PreviewEnabled { get; set; } = true; // 「表示する項目」の「画像プレビュー」（OverlayRows.Preview）
     public double PreviewIntervalSec { get; set; } = 3.0;
     public int PreviewMaxImages { get; set; } = 32;
@@ -74,6 +78,8 @@ internal sealed class AppSettings
         OverlayScale = OverlayForm.ClampScale(OverlayScale);
         DisplayMode = OverlayMode.Parse(DisplayMode).ToString();
         HoverDelayMs = Math.Clamp(HoverDelayMs, 0, 10_000);
+        ShowDisks = ShowDisks?.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct().ToArray() ?? [];
+        NetworkAdapter = NetworkAdapter?.Trim() ?? "";
         if (TempBarMaxC <= TempBarMinC)
         {
             (TempBarMinC, TempBarMaxC) = (30, 80);
@@ -113,6 +119,16 @@ internal sealed class AppSettings
             {
                 rows |= row;
             }
+        }
+
+        if (ShowDisks.Length > 0)
+        {
+            rows |= OverlayRows.Disk;
+        }
+
+        if (ShowNetwork)
+        {
+            rows |= OverlayRows.Net;
         }
 
         return rows;

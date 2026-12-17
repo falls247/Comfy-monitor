@@ -59,6 +59,8 @@ internal sealed class OverlayForm : Form
     // バーの色。ETA（青緑）・GPU（青）・VRAM（紫）と見分けられる色にする
     private static readonly Color CpuBarColor = Color.FromArgb(160, 95, 25);  // 橙
     private static readonly Color MemBarColor = Color.FromArgb(150, 50, 110); // 桃
+    private static readonly Color DiskBarColor = Color.FromArgb(45, 120, 60); // 緑（タスクマネージャーのディスクに合わせる）
+    private static readonly Color NetBarColor = Color.FromArgb(130, 105, 30); // 黄土
     private int _tempBarMinC;
     private int _tempBarMaxC;
     private double _opacity; // 行部分の不透明度（MinOpacity〜1.0）。Alt+ホイールで変わる。プレビューは常に不透明
@@ -176,9 +178,10 @@ internal sealed class OverlayForm : Form
     /// <param name="coolWaiting">キュー完了後、冷却を待っている最中なら true。</param>
     /// <param name="now">キューが空のときに「完了から何分経ったか」を出すための現在時刻。</param>
     /// <param name="sys">CPU とメモリの値。</param>
+    /// <param name="io">ディスクと通信量。Disks は表示するディスクだけに絞ってから渡す。</param>
     /// <param name="visible">「表示する項目」のチェック。実際に出す行は表示モードで決まる（<see cref="OverlayMode.MainRows"/>）。</param>
     public void UpdateView(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu, int tempWarnC, int? coolThresholdC,
-        bool coolWaiting, DateTimeOffset now, SystemSnapshot sys, OverlayRows visible)
+        bool coolWaiting, DateTimeOffset now, SystemSnapshot sys, OverlayRows visible, IoSnapshot? io = null)
     {
         // 行はモードやチェックに関係なく全種類を作り、出す行は RefreshRowSets で選ぶ
         // （モードを切り替えたとき、次のポーリングを待たずに出し直せるように）
@@ -280,6 +283,28 @@ internal sealed class OverlayForm : Form
             {
                 Add(OverlayRows.Temp, new Row("Temp : N/A", Dim, null, default));
             }
+        }
+
+        // ディスクと通信量は最後に置く（行が増えても、上の行の位置が変わらないように）
+        foreach (var d in io?.Disks ?? [])
+        {
+            string key = "disk:" + d.Key;
+            _bars.SetTarget(key, d.ActivePercent / 100.0);
+            string label = d.Label.Length > 6 ? d.Label[..6] : d.Label;
+            Add(OverlayRows.Disk, new Row(
+                $"{label,-6}{d.ActivePercent,3:0}%  R {Format.Rate(d.ReadBps),5} W {Format.Rate(d.WriteBps),5}",
+                Normal, key, DiskBarColor));
+        }
+
+        if (io?.Net is NetSample n)
+        {
+            _bars.SetTarget("net", n.Fraction);
+            Add(OverlayRows.Net, new Row($"NET  : ↓{Format.Rate(n.RxBps),5}  ↑{Format.Rate(n.TxBps),5}", Normal, "net", NetBarColor));
+        }
+        else
+        {
+            _bars.SetTarget("net", 0);
+            Add(OverlayRows.Net, new Row("NET  : --", Dim, null, default));
         }
 
         _built = [.. rows];

@@ -13,6 +13,9 @@ internal sealed class TrayAppContext : ApplicationContext
     private ComfyClient _comfy;      // settings.json で Host/Port が変わったら作り直す
     private NvmlGpuMonitor _gpu;     // GpuIndex が変わったら作り直す
     private readonly SystemMonitor _sys = new();
+    private readonly IoMonitor _io;
+    private IoSnapshot _lastIo = IoSnapshot.Empty; // メニューにディスクを並べるのに使う
+    private readonly List<ToolStripItem> _ioItems = []; // 「表示する項目」の末尾に足す、ディスクと通信量の項目
     private readonly SettingsWatcher _settingsWatcher;
     private readonly ToolStripMenuItem _coolDownItem;
     private readonly QueueTracker _tracker = new();
@@ -49,6 +52,7 @@ internal sealed class TrayAppContext : ApplicationContext
         _settings = settings;
         _comfy = new ComfyClient(settings.BaseUrl);
         _gpu = new NvmlGpuMonitor(settings.GpuIndex);
+        _io = new IoMonitor(settings.NetworkAdapter);
 
         _overlayItem = new ToolStripMenuItem("オーバーレイを表示", null, (_, _) => ToggleOverlay())
         {
@@ -64,6 +68,7 @@ internal sealed class TrayAppContext : ApplicationContext
         }
 
         UpdateRowItems();
+        rowsMenu.DropDownOpening += (_, _) => RebuildIoItems(rowsMenu);
         // 項目を選んでもメニューを閉じない（続けて切り替えられるように）
         rowsMenu.DropDown.Closing += (_, e) =>
         {
@@ -195,6 +200,9 @@ internal sealed class TrayAppContext : ApplicationContext
 
             var gpu = _gpu.Read();
             var sys = _sys.Read();
+            _lastIo = _io.Read();
+            var shownDisks = _settings.ShowDisks.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var io = _lastIo with { Disks = [.. _lastIo.Disks.Where(d => shownDisks.Contains(d.Key))] };
             var done = _tracker.Update(queue, DateTime.Now);
             var eta = _eta.Update(queue, _lastRun, DateTimeOffset.Now);
             if (!_cooldownResumeChecked && queue is not null && gpu is not null && _lastRun is not null)
@@ -226,7 +234,7 @@ internal sealed class TrayAppContext : ApplicationContext
             }
 
             _overlay.UpdateView(queue, _lastRun, eta, gpu, _settings.TempWarnC, coolThresholdC, coolWaiting, DateTimeOffset.Now,
-                sys, _settings.GetVisibleRows());
+                sys, _settings.GetVisibleRows(), io);
             SetTrayIcon(queue);
             _tray.Text = Truncate(BuildTooltip(queue, _lastRun, eta, gpu, sys, _settings.ShowCpu, _settings.ShowMem), 127);
 
@@ -433,6 +441,79 @@ internal sealed class TrayAppContext : ApplicationContext
         }
     }
 
+    /// <summary>
+    /// 「表示する項目」の末尾に、今つながっている物理ディスクと通信量の項目を並べ直す（開くたびに作り直す。
+    /// USB のディスクなどは抜き差しで増減するため）。外したディスクの設定は残すので、つなぎ直せばまた出る。
+    /// </summary>
+    private void RebuildIoItems(ToolStripMenuItem rowsMenu)
+    {
+        foreach (var old in _ioItems)
+        {
+            rowsMenu.DropDownItems.Remove(old);
+            old.Dispose();
+        }
+
+        _ioItems.Clear();
+        _ioItems.Add(new ToolStripSeparator());
+        foreach (var disk in _lastIo.Disks)
+        {
+            string key = disk.Key;
+            _ioItems.Add(new ToolStripMenuItem($"ディスク {disk.Label}（{key}）", null, (_, _) => ToggleDisk(key))
+            {
+                Checked = _settings.ShowDisks.Contains(key, StringComparer.OrdinalIgnoreCase),
+            });
+        }
+
+        if (_lastIo.Disks.Count == 0)
+        {
+            _ioItems.Add(new ToolStripMenuItem("ディスク（取得できない）") { Enabled = false });
+        }
+
+        string adapter = _lastIo.Net?.Name ?? "アダプタ未検出";
+        _ioItems.Add(new ToolStripMenuItem($"通信量（{adapter}）", null, (_, _) => ToggleNetwork())
+        {
+            Checked = _settings.ShowNetwork,
+            ToolTipText = "既定の通信経路のアダプタを自動で選ぶ。settings.json の NetworkAdapter で固定できる",
+        });
+        foreach (var item in _ioItems)
+        {
+            rowsMenu.DropDownItems.Add(item);
+        }
+    }
+
+    private void ToggleDisk(string key)
+    {
+        bool shown = _settings.ShowDisks.Contains(key, StringComparer.OrdinalIgnoreCase);
+        _settings.ShowDisks = shown
+            ? [.. _settings.ShowDisks.Where(k => !string.Equals(k, key, StringComparison.OrdinalIgnoreCase))]
+            : [.. _settings.ShowDisks, key];
+        _settings.Save();
+        foreach (var item in _ioItems.OfType<ToolStripMenuItem>())
+        {
+            if (item.Text?.EndsWith($"（{key}）", StringComparison.Ordinal) == true)
+            {
+                item.Checked = !shown;
+            }
+        }
+
+        _ = PollAsync();
+    }
+
+    private void ToggleNetwork()
+    {
+        _settings.ShowNetwork = !_settings.ShowNetwork;
+        _settings.Save();
+        foreach (var item in _ioItems.OfType<ToolStripMenuItem>())
+        {
+            if (item.Text?.StartsWith("通信量", StringComparison.Ordinal) == true)
+            {
+                item.Checked = _settings.ShowNetwork;
+            }
+        }
+
+        _ = PollAsync();
+    }
+
     private void ToggleCoolDownNotify()
     {
         _settings.NotifyOnCoolDown = !_settings.NotifyOnCoolDown;
@@ -486,6 +567,7 @@ internal sealed class TrayAppContext : ApplicationContext
         }
 
         _overlay.SetHoverDelay(_settings.HoverDelayMs);
+        _io.SetAdapter(_settings.NetworkAdapter);
         _overlay.SetDisplayMode(_settings.GetMode());
         UpdateModeItems();
         UpdateRowItems(); // 行の出し入れは最後の PollAsync で反映される
@@ -520,10 +602,19 @@ internal sealed class TrayAppContext : ApplicationContext
     internal static string DescribeChanges(AppSettings before, AppSettings after)
     {
         var changes = typeof(AppSettings).GetProperties()
-            .Where(p => p.CanRead && p.CanWrite && !Equals(p.GetValue(before), p.GetValue(after)))
-            .Select(p => $"{p.Name} {p.GetValue(before) ?? "null"} -> {p.GetValue(after) ?? "null"}")
+            .Where(p => p.CanRead && p.CanWrite && Show(p.GetValue(before)) != Show(p.GetValue(after)))
+            .Select(p => $"{p.Name} {Show(p.GetValue(before))} -> {Show(p.GetValue(after))}")
             .ToList();
         return changes.Count == 0 ? "変更なし" : string.Join(", ", changes);
+
+        // 配列（ShowDisks）は参照ではなく中身で比べる
+        static string Show(object? v) => v switch
+        {
+            null => "null",
+            string s => s,
+            System.Collections.IEnumerable e => "[" + string.Join(", ", e.Cast<object>()) + "]",
+            _ => v.ToString() ?? "null",
+        };
     }
 
     private static string BuildTooltip(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu,
@@ -674,6 +765,7 @@ internal sealed class TrayAppContext : ApplicationContext
         _overlay.Close();
         _gpu.Dispose();
         _sys.Dispose();
+        _io.Dispose();
         _comfy.Dispose();
         _shutdown.Dispose();
         base.ExitThreadCore();

@@ -49,6 +49,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `NvmlGpuMonitor.cs` | NVML（NVIDIA Management Library）で GPU 使用率、VRAM、温度を取る |
 | `OverlayRows.cs` | オーバーレイの行のフラグと、メニューの並び（`OverlayRowSet.MenuItems`）。画像プレビューも `Preview` として行と同じに扱う（`Text` は文字の行だけ）。文字の行が全部オフのときの扱い（`Effective`）と、文字の最後の 1 行をオフにさせない判定（`CanHide`）（UI 非依存） |
 | `SystemMonitor.cs` | CPU 使用率（PDH の `% Processor Utility`。取れなければ `GetSystemTimes` の前回との差、`CpuPercent`）、実効クロック（PDH の `Processor Frequency` × `% Processor Performance`、`EffectiveGhz`）、物理メモリの使用量（`GlobalMemoryStatusEx`）を取る。PDH のクエリを持つので `Dispose` する |
+| `IoMonitor.cs` | 物理ディスクごとのアクティブな時間・読み書きの速度と、通信量（受信・送信・リンク速度）を PDH のワイルドカードのカウンタで取る。監視するアダプタは既定の通信経路から自動で選ぶ（`NetworkAdapter` で固定可）。`Dispose` する |
 | `SettingsWatcher.cs` | settings.json の変更を監視し、外部で編集した内容を UI スレッドで `TrayAppContext.ApplySettings` に渡す |
 | `AppLog.cs` | `%APPDATA%\ComfyMonitor\monitor.log` に、キュー数の変化・通知・例外を追記する（1MB で 1 世代だけ回す）。各行に `[PID]` を付ける。どのスレッドから呼んでもよい |
 | `LifecycleLog.cs` | 起動（`launch`：版・親プロセス・引数）、未処理の例外、Windows からの終了要求、プロセスの終了を記録する。UI スレッドの例外はダイアログを出さずにログに書いて動き続ける |
@@ -61,7 +62,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 1. `TrayAppContext` のコンストラクタで `_timer`（`PollIntervalMs` ごと）を開始し、1 回目の `PollAsync` をすぐ実行する。
 2. `PollAsync` は `ComfyClient.GetQueueRemainingAsync` を呼ぶ。未接続のときは null が返る。
 3. 接続できていれば `GetLastRunAsync` → `HistoryParser.Parse` で `_lastRun` を更新する。未接続の間は前の値を表示し続ける。
-4. `NvmlGpuMonitor.Read` で GPU の値を、`SystemMonitor.Read` で CPU とメモリの値を取る。「表示する項目」のチェックは `AppSettings.GetVisibleRows()`（`Show*` と `PreviewEnabled` をまとめたフラグ）で `UpdateView` に渡す。`UpdateView` は全種類の行を `_built` に作り、`RefreshRowSets` が本体の行（`OverlayMode.MainRows`：最小表示なら CPU・MEM だけ）と、マウスを乗せて広げたとき足す行（`_extraRows`：チェックした行のうち CPU・MEM 以外）を選ぶ。オーバーレイでは ETA と GPU の間に置き、ツールチップでは切り詰めに備えて末尾に置く。
+4. `NvmlGpuMonitor.Read` で GPU の値を、`SystemMonitor.Read` で CPU とメモリの値を、`IoMonitor.Read` でディスクと通信量の値を取る（ディスクは `ShowDisks` に入っているものだけに絞って渡す）。「表示する項目」のチェックは `AppSettings.GetVisibleRows()`（`Show*` と `PreviewEnabled` をまとめたフラグ）で `UpdateView` に渡す。`UpdateView` は全種類の行を `_built` に作り、`RefreshRowSets` が本体の行（`OverlayMode.MainRows`：最小表示なら CPU・MEM だけ）と、マウスを乗せて広げたとき足す行（`_extraRows`：チェックした行のうち CPU・MEM 以外）を選ぶ。オーバーレイでは ETA と GPU の間に置き、ツールチップでは切り詰めに備えて末尾に置く。
 5. `EtaEstimator.Update` で ETA（推定終了）を計算し、`CoolDownTracker.Update` で冷却の完了を判定する。通知は `Notify` がまとめて出す。`QueueTracker.Update` が完了を検知したら `ShowBalloonTip` で通知する。
 6. `OverlayForm.UpdateView`、`SetTrayIcon`、`_tray.Text` を更新する。`UpdateView` はバーの目標値を `BarAnimator.SetTarget` に渡し、差があれば `_animTimer`（16ms）を動かす。値が収まると `_animTimer` は止まる。
 7. プレビューが ON で、`_lastRun.PromptId` が `_previewPromptId` と違えば、`LoadPreviewAsync` を待たずに開始する。`/view` から取った画像を `Thumbnail.Create` で長辺 768px に縮小し、`PreviewItem` にまとめて `OverlayForm.SetPreviewImages` に渡す（所有権も移る）。取れなかった画像（削除済みなど）は飛ばす。`_slideTimer` は `PreviewIntervalSec` ごとに `AdvanceSlideAsync` を呼ぶ。次に出す画像を `ComfyClient.ImageExistsAsync`（`HEAD /view`）で確かめ、404 なら `PreviewPlaylist.Remove` で外して次を確かめる。1 枚だけのときも、存在確認のためにタイマーを回す。
@@ -80,6 +81,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | 描画を変える | `OverlayForm.DrawRows` / `EnsurePreviewLayer` → `Render` | `Invalidate()` は効かないので、`Render()` を呼ぶ。文字は GDI+ の `DrawString` で描く（`TextRenderer` はα値を壊す） |
 | 表示項目を足す | `GpuSnapshot` / `SystemSnapshot` / `LastRunInfo` → 取得するクラス → `OverlayForm.UpdateView` に `Row` を追加（バーを出すなら `_bars.SetTarget` に 0〜1 を渡す）→ `BuildTooltip` | 行の幅は `RowChars` 文字分で固定。ツールチップは 127 文字で切り詰める（優先度の低い行は最後に置く） |
 | 表示・非表示を選べる行を足す | `OverlayRows` にフラグ（文字の行なら `Text` にも足す）→ `OverlayRowSet.MenuItems` に項目名（メニューに自動で並ぶ）→ `AppSettings` に `ShowXxx` と `IsRowVisible` / `SetRowVisible` の分岐 → `OverlayForm.UpdateView` で `Add(OverlayRows.Xxx, new Row(...))` | 既定は true にして、更新しても行が消えないようにする（Issue #10 のディスク・通信は既定で非表示とオーナーが決めた）。`RowVisibilityTests` に対応を足す |
+| ディスク・通信量の表示を変える | `IoMonitor`（取得）→ `OverlayForm.UpdateView` の末尾（行の文字・バー）→ メニューは `TrayAppContext.RebuildIoItems` | 行の幅は 30 文字。速度は `Format.Rate`（5 文字以内）。`IoMonitorTests` を直す |
 | 最小表示の行や、マウスを乗せたときの広げ方を変える | `OverlayMode.CompactRows` / `Expand` / `AnchorResize` → `OverlayForm.SetDisplayMode` / `TrackHover` / `Collapse` / `CurrentRows` | `DisplayModeTests` を直す |
 | 更新間隔の候補を変える | `TrayAppContext.PollChoicesSec` / `SlideChoicesSec` | 候補にない値も settings.json で指定できる |
 | ETA の推定方法を変える（例：直近 N 件の平均にする） | `EtaEstimator.Update` | `EtaEstimatorTests` を直す |
@@ -115,6 +117,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `CpuClockTests` | 実効クロックは基本クロック × % Processor Performance（100% 超えあり）。カウンタが取れない（0・NaN）ときは null |
 | `RowVisibilityTests`（`SystemMonitorTests` 内） | `Show*` と行の対応（プレビューは `PreviewEnabled`）。文字の行が全部オフなら ComfyUI の行を足す。文字の最後の 1 行はメニューでオフにできない。プレビューはいつでもオフにできる |
 | `DisplayModeTests` | 既定は選択項目表示、知らない値でも設定ファイル全体を壊れた扱いにしない。最小表示は CPU・MEM だけ。マウスを乗せて広げるとき、画面の下半分なら上へ（下端を動かさない）、上半分なら下へ広げ、本体のあるモニターからはみ出さない。モード切替で下半分なら下端をそろえる。ダブルクリックは時刻と位置で判定する |
+| `IoMonitorTests` | ディスク・通信量の行は既定で出さない。ディスクの行は「いつも出せる行」に数えない。設定の配列は中身で比べてログに出す。速度は 5 文字以内。ドライブ文字の無いディスクは `Disk<番号>`。PDH のアダプタ名の置き換え。アクティブな時間は 100 − % Idle Time を 0〜100 に収める。通信のバーは送受信の多いほう ÷ リンク速度 |
 | `TopmostKeeperTests` | オーバーレイより上にあって重なっているタスクバー（`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`）を見つける。重ならなければ何もしない。複数あれば一番上のもの |
 | `OverlayPlacementTests` | 位置の補正は画面全体を基準にする。タスクバーの上の位置は動かさず、画面の外だけ押し戻す。外したモニターや小さいモニターの座標に残った窓は、残った画面の中へ戻す |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
@@ -152,6 +155,9 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - Alt+ホイールで行の部分の透過度（`_opacity`）を変え、`OverlayOpacity` に保存する。Alt を離したときにシステムメニューのキー操作モードに入らないよう、`WndProc` で `SC_KEYMENU` を捨てている。
 - モニターを外す・付け替える・解像度や配置を変えると、オーバーレイが消えた画面の座標に取り残されることがある（Windows はツールウィンドウを必ず並べ直すとは限らない）。以前は位置の補正（`KeepOnScreen`）を起動時と拡大縮小・プレビュー切替のときにしか行わず、トレイから表示し直しても見えないままだった（Issue #11）。今は `WM_DISPLAYCHANGE` を受けたら 1 秒（`_displayTimer`）待ってから、表示したとき（`OnVisibleChanged`）と DPI の違うモニターへ移ったとき（`OnDpiChanged`。WinForms が変えた大きさを `ApplyLayout` で戻す）にも `KeepOnScreen` を呼ぶ。補正した位置は保存されるので、元のモニターをつなぎ直しても元の位置には戻らない。画面構成の変化は `overlay: 画面構成が変わった…` とログに書く。
 - 位置の補正（`KeepOnScreen`）で収める画面は、窓の左上の位置で決める（`Screen.FromPoint`）。以前の `Screen.FromControl`（窓の大部分が重なる画面）だと、主モニターの下に別のモニターがある構成で、タスクバーの上から下へ伸びた窓（行を増やした、プレビューを出したなど）が下のモニターへ移っていた（Issue #10 の実機確認で見つけた）。DPI の違うモニターをまたぐと `WM_DPICHANGED` が入れ子で何度も来るので、`OnDpiChanged` では位置を直さず `_displayTimer` で 1 秒後に直す。
+- ディスク・通信量（Issue #10）：行は既定で出さない（オーナーの決定）。ディスクはメニューの「表示する項目」の末尾に、つながっている物理ディスクを開くたびに並べ直す（`RebuildIoItems`）。保存する名前は PDH のインスタンス名（例「2 C:」）。番号はディスクのつなぎ方で変わることがあり、変わると別のディスクとして扱われる（もう一度チェックし直す）。ディスクと通信量の行は `OverlayRows.Text`（いつも出せる行）に含めない。ディスクを外すと行が消え、窓が空になりうるため。
+- ディスクのバーは % Idle Time から出す「アクティブな時間」（タスクマネージャーと同じ）。% Disk Time は 100 を超えるので使わない。速度は 1K = 1024 バイトで、`R`（読み取り）`W`（書き込み）の後ろに毎秒の量を出す。
+- 通信量は、既定の通信経路のアダプタ（`GetBestInterface` で 8.8.8.8 への経路を引く。経路表を見るだけで通信はしない）を 10 秒ごとに選び直す。有線がつながっていれば有線、無ければ Wi-Fi になる。`NetworkAdapter` に接続の名前（「Wi-Fi」など）か製品名を書くと固定できる。PDH の Network Interface のインスタンス名は製品名の `( ) # / \` を置き換えたもの（`PdhInstanceName`）。バーは送受信の多いほう × 8 ÷ リンク速度（Current Bandwidth）。Wi-Fi のリンク速度は実際に出る速さより大きいので、バーは短めに出る。
 - 表示モード（Issue #10）：選択項目表示（`Selected`、既定）と最小表示（`Compact`：CPU・MEM だけ、プレビューなし）。メニューの「表示モード」かオーバーレイのダブルクリックで切り替え、settings.json の `DisplayMode` に文字列で保存する（enum のまま保存すると、書き間違えたとき設定ファイル全体が読めず既定値で上書きされるため）。切り替えで大きさが変わったら、画面の下半分にあれば下端を、上半分なら上端をそろえる（`AnchorResize`。タスクバーの上に置いた最小表示を広げても位置がずれない）。
 - ダブルクリックは自前で判定する（`OverlayMode.IsDoubleClick`）。1 回目の押下でドラッグ（`WM_NCLBUTTONDOWN` によるシステムの移動ループ）に入るため。実機では 2 回目の押下が `Clicks=2` で届くことも確認した。
 - 最小表示中にマウスを乗せると、`HoverDelayMs`（既定 500ms）後に本体の窓を広げ、選択項目のうち CPU・MEM 以外（`_extraRows`）とプレビューを足す（最初は別の小窓に出していたが、CPU・MEM が二重に出るのでオーナーの指示で取りやめた）。足す物が無ければ広げない（`CanExpand`）。上へ広げたときは、足す行とプレビューを上に、CPU・MEM を下に置く（`CurrentRows` / `PreviewOnTop`）。CPU・MEM の位置が変わらないので、乗せているマウスの下の表示が変わらない。広げている間の位置は保存せず（`KeepOnScreen` は何もしない）、外れたら `Collapse` で元の位置・大きさに戻す。外れたことは `MouseLeave` ではなく 50ms ごとにカーソル位置と今の（広げた）窓の範囲で調べる（`TrackHover`）。押したら（ドラッグ・ダブルクリック）先に元に戻す。

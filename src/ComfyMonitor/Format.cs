@@ -39,4 +39,25 @@ internal static class Format
         $"完了 +{Elapsed(now - endedAt)} ({endedAt.ToLocalTime():HH:mm:ss})";
 
     public static string Gb(ulong bytes) => (bytes / 1024.0 / 1024 / 1024).ToString("0.0");
+
+    /// <summary>毎秒のバイト数を 5 文字以内で。例：512B、9.8K、123K、12.3M、1.05G（1K = 1024 バイト）。</summary>
+    public static string Rate(double bytesPerSec)
+    {
+        double v = double.IsFinite(bytesPerSec) ? Math.Max(0, bytesPerSec) : 0;
+        if (v < 1000)
+        {
+            return $"{v:0}B";
+        }
+
+        foreach (char unit in "KMG")
+        {
+            v /= 1024;
+            if (v < 1000 || unit == 'G')
+            {
+                return v < 10 ? $"{v:0.0}{unit}" : $"{v:0}{unit}";
+            }
+        }
+
+        return "?";
+    }
 }
