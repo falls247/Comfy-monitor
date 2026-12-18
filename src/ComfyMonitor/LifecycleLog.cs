@@ -29,9 +29,7 @@ internal static class LifecycleLog
     /// <summary>Main の先頭で呼ぶ。Mutex を取る前なので、二重起動ですぐ終わる起動も記録される。</summary>
     public static void Launch()
     {
-        string version = typeof(LifecycleLog).Assembly
-            .GetCustomAttributes(typeof(System.Reflection.AssemblyInformationalVersionAttribute), false)
-            .OfType<System.Reflection.AssemblyInformationalVersionAttribute>().FirstOrDefault()?.InformationalVersion ?? "?";
+        string version = AppVersion.Raw;
         string args = string.Join(' ', Environment.GetCommandLineArgs().Skip(1));
         AppLog.Write($"launch: v{version} parent={DescribeParent()} args=[{args}] exe={Environment.ProcessPath}");
     }

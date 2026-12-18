@@ -40,6 +40,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `PreviewPlaylist.cs` | スライドする画像の並びと位置。削除された画像を参照で 1 枚ずつ外せる（UI 非依存） |
 | `LayeredWindow.cs` | `UpdateLayeredWindow` のラッパー。ピクセルごとのα値でオーバーレイを画面に出す |
 | `OverlayMode.cs` | 表示モード（`DisplayMode`：選択項目表示／最小表示）。本体に出す行（`MainRows`）、最小表示中にマウスを乗せて広げるときの上端と向き（`Expand`）、モードを変えて大きさが変わったときの位置（`AnchorResize`）、ダブルクリックの判定（`IsDoubleClick`）（UI 非依存） |
+| `AppVersion.cs` | 右クリックメニューに出す版（Issue #16）。ビルド時に入れた InformationalVersion を読む |
 | `TopmostKeeper.cs` | オーバーレイをタスクバーの上に重ねて置いたとき、タスクバーの下に隠れたら前へ戻す。前面のウィンドウが変わったとき（WinEvent）と 0.5 秒ごとに重なり順を調べる。隠れたかどうかの判定（`FindCoveringTaskbar`）は UI 非依存 |
 | `EtaEstimator.cs` | 直近の成功した 1 件の実行時間から、キューの残り時間と終了時刻を推定する（UI 非依存） |
 | `CoolDownTracker.cs` | キュー完了後、GPU 温度が `CoolDownTempC` を下回ったら 1 回だけ知らせる（UI 非依存） |
@@ -55,7 +56,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `LifecycleLog.cs` | 起動（`launch`：版・親プロセス・引数）、未処理の例外、Windows からの終了要求、プロセスの終了を記録する。UI スレッドの例外はダイアログを出さずにログに書いて動き続ける |
 | `Format.cs` | 表示用の文字列を整形する（オーバーレイ、ツールチップ、通知で共用） |
 | `tests/ComfyMonitor.Tests/` | xUnit のテスト |
-| `build.bat` | テスト → `dotnet publish` で `publish\ComfyMonitor.exe` を作る。実行中の exe があれば止まる。ダブルクリックで起動したときだけ最後に `pause` する |
+| `build.bat` | テスト → `dotnet publish` で `publish\ComfyMonitor.exe` を作る。実行中の exe があれば止まる。ダブルクリックで起動したときだけ最後に `pause` する。`release <版>` で版を固定する |
 | `assets/` | README に載せるオーバーレイの画像（作り方は改修レシピ） |
 
 ## 4. 処理の流れ
@@ -93,6 +94,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | 通知の条件を変える | `QueueTracker.Update` | `QueueTrackerTests` を直す |
 | 複数 GPU に対応する | `NvmlGpuMonitor` で `nvmlDeviceGetCount` を使い、snapshot を配列にする | 今はオーバーレイが 4 行固定 |
 | README の画像を作り直す | 一時的なテストで `OverlayForm` を作り、`UpdateView` に見本の値を渡す → `SettleBars` → `RenderFrame` を暗い背景に重ねて `assets/overlay.png` / `assets/overlay-preview.png` に保存する | 画面を撮ると、半透明の行の後ろにある画面や、生成した画像が写り込む。そのためアプリの描画処理で描く。プレビューの画像は見本のグラデーションにする。一時テストはコミットしない。STA のスレッドで動かす |
+| リリースの exe を作る | `build.bat release 1.6.1`（`-p:ReleaseVersion=1.6.1` を渡す）→ GitHub のリリース `v1.6.1` | 版を付けずに作ると、git のタグから決めた版（例 `1.6.0-2-gbb68c6a`、未コミットの変更があれば `-dirty`）になる。リリースの時点ではまだタグが無いので、必ず版を付ける。`AppVersionTests` |
 | ComfyUI の API が変わった | `ComfyClient` / `HistoryParser` | 実際の応答を `HistoryParserTests` に追加する |
 
 ## 7. テスト対応表
@@ -120,6 +122,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `IoMonitorTests` | ディスク・通信量の行は既定で出さない。ディスクの行は「いつも出せる行」に数えない。設定の配列は中身で比べてログに出す。速度は 5 文字以内。ドライブ文字の無いディスクは `Disk<番号>`。PDH のアダプタ名の置き換え。アクティブな時間は 100 − % Idle Time を 0〜100 に収める。通信のバーは送受信の多いほう ÷ リンク速度 |
 | `TopmostKeeperTests` | オーバーレイより上にあって重なっているタスクバー（`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`）を見つける。重ならなければ何もしない。複数あれば一番上のもの |
 | `OverlayPlacementTests` | 位置の補正は画面全体を基準にする。タスクバーの上の位置は動かさず、画面の外だけ押し戻す。外したモニターや小さいモニターの座標に残った窓は、残った画面の中へ戻す |
+| `AppVersionTests` | メニューの版の表示（`+` 以降のメタデータは出さない、空なら `?`）。ビルドしたアプリに版が入っている |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
 
 `dotnet test tests/ComfyMonitor.Tests` で実行する。
@@ -160,6 +163,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - 通信量は、既定の通信経路のアダプタ（`GetBestInterface` で 8.8.8.8 への経路を引く。経路表を見るだけで通信はしない）を 10 秒ごとに選び直す。有線がつながっていれば有線、無ければ Wi-Fi になる。`NetworkAdapter` に接続の名前（「Wi-Fi」など）か製品名を書くと固定できる。PDH の Network Interface のインスタンス名は製品名の `( ) # / \` を置き換えたもの（`PdhInstanceName`）。バーは送受信の多いほう × 8 ÷ リンク速度（Current Bandwidth）。Wi-Fi のリンク速度は実際に出る速さより大きいので、バーは短めに出る。
 - 表示モード（Issue #10）：選択項目表示（`Selected`、既定）と最小表示（`Compact`：CPU・MEM だけ、プレビューなし）。メニューの「表示モード」かオーバーレイのダブルクリックで切り替え、settings.json の `DisplayMode` に文字列で保存する（enum のまま保存すると、書き間違えたとき設定ファイル全体が読めず既定値で上書きされるため）。切り替えで大きさが変わったら、画面の下半分にあれば下端を、上半分なら上端をそろえる（`AnchorResize`。タスクバーの上に置いた最小表示を広げても位置がずれない）。
 - ダブルクリックは自前で判定する（`OverlayMode.IsDoubleClick`）。1 回目の押下でドラッグ（`WM_NCLBUTTONDOWN` によるシステムの移動ループ）に入るため。実機では 2 回目の押下が `Clicks=2` で届くことも確認した。
+- 版（Issue #16）は右クリックメニューの「終了」の上に出す。csproj の `SetVersionFromGit` が `git describe --tags --match v[0-9]* --dirty` の結果を InformationalVersion にする。git が無い・タグが無いときは csproj の `Version`。`-p:ReleaseVersion=x.y.z` を渡すと git を見ずにその版にする。SDK が付ける `+<コミットのハッシュ>` は `IncludeSourceRevisionInInformationalVersion=false` で止めた。
 - 最小表示中にマウスを乗せると、`HoverDelayMs`（既定 500ms）後に本体の窓を広げ、選択項目のうち CPU・MEM 以外（`_extraRows`）とプレビューを足す（最初は別の小窓に出していたが、CPU・MEM が二重に出るのでオーナーの指示で取りやめた）。足す物が無ければ広げない（`CanExpand`）。上へ広げたときは、足す行とプレビューを上に、CPU・MEM を下に置く（`CurrentRows` / `PreviewOnTop`）。CPU・MEM の位置が変わらないので、乗せているマウスの下の表示が変わらない。広げている間の位置は保存せず（`KeepOnScreen` は何もしない）、外れたら `Collapse` で元の位置・大きさに戻す。外れたことは `MouseLeave` ではなく 50ms ごとにカーソル位置と今の（広げた）窓の範囲で調べる（`TrackHover`）。押したら（ドラッグ・ダブルクリック）先に元に戻す。
 - オーバーレイはタスクバーの上に重ねて置ける（ユーザーはそこに置いて使う）。位置の補正（`KeepOnScreen`、起動時の `InitialLocation`）は作業領域ではなく画面全体（`Screen.Bounds`）を基準にする。作業領域にすると、タスクバーの上に置いても次の起動や拡大で押し出してしまう（一度そう作って取り消した）。
 - タスクバーもオーバーレイも TopMost なので、2 つの上下は最後に前へ出た方で決まる。ブラウザなどを操作するとタスクバーが前に出て、オーバーレイがその下に隠れる（通知領域に格納されたように見える。`Visible` は true のまま）。`TopmostKeeper` が、前面のウィンドウが変わったときと 0.5 秒ごとに重なり順を調べ、重なるタスクバーが上にあれば、オーバーレイをタスクバーのすぐ上へ移す。最前面（`HWND_TOPMOST`）へは移さない。タスクバーから開いたカレンダーや通知の画面まで隠してしまうため。スタートメニューと検索はタスクバーとは別のウィンドウで上に来るので、開いている間はオーバーレイが隠れる（ユーザーが許容した）。戻したことは 1 分に 1 回まで `overlay: タスクバーの下に隠れたので前へ戻した（N 回）` とログに書く。

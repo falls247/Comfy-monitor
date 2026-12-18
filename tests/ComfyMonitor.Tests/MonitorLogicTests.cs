@@ -807,3 +807,21 @@ public class IoMonitorTests
         Assert.Equal(0, IoMonitor.NetFraction(1e6, 1e6, null)); // リンク速度が分からなければ 0
     }
 }
+public class AppVersionTests
+{
+    [Theory]
+    [InlineData("1.6.0", "Ver 1.6.0")]
+    [InlineData("1.6.0-2-gbb68c6a-dirty", "Ver 1.6.0-2-gbb68c6a-dirty")]
+    [InlineData("1.6.0+bb68c6a0123", "Ver 1.6.0")] // ビルドのメタデータは出さない
+    [InlineData("", "Ver ?")]
+    [InlineData(null, "Ver ?")]
+    public void MenuText_ShowsVersionWithoutMetadata(string? raw, string expected) =>
+        Assert.Equal(expected, AppVersion.MenuText(raw));
+
+    [Fact]
+    public void BuiltAssembly_HasVersion()
+    {
+        // ビルドしたアプリに版が入っている（git が使えなければ csproj の Version、使えればタグから）
+        Assert.Matches(@"^\d+\.\d+\.\d+", AppVersion.Raw);
+    }
+}

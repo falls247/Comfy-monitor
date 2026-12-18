@@ -113,6 +113,8 @@ internal sealed class TrayAppContext : ApplicationContext
         menu.Items.Add(_startupItem);
         menu.Items.Add("設定ファイルを開く", null, (_, _) => OpenUrl(AppSettings.FilePath));
         menu.Items.Add(new ToolStripSeparator());
+        // 版（Issue #16）。押しても何もしないので無効にして出す
+        menu.Items.Add(new ToolStripMenuItem(AppVersion.Display) { Enabled = false });
         menu.Items.Add("終了", null, (_, _) =>
         {
             _exitReason = "メニューの「終了」";

@@ -19,6 +19,7 @@ dotnet run --project src/ComfyMonitor                      # デバッグ実行
 dotnet run --project src/ComfyMonitor -- --startup         # 自動起動と同じ動き（トレイに格納したまま）
 dotnet publish src/ComfyMonitor -c Release -p:PublishSingleFile=true -o publish        # 単一の exe を publish\ に出す
 .\build.bat                                                # テスト → publish を一括で行う（notest でテストを飛ばす）
+.\build.bat release 1.6.1                                  # リリース用。版を固定する（付けないと git のタグから決めた版になる）
 ```
 
 - Lint（静的チェック）の仕組みは入れていない。ビルド時の警告ゼロを保つ。
@@ -60,4 +61,4 @@ HistoryParser・QueueTracker・EtaEstimator・BarAnimator・PreviewPlaylist（�
 - 変更のコミット
 - PUSH、mainマージ
 - ローカルのmainでpullし、リモートと同期
-- ビルド済みexeのリリース（GitHub のリリース `v<版>`）
+- ビルド済みexeのリリース（GitHub のリリース `v<版>`）。exe は `build.bat release <版>` で作る（右クリックメニューに出る版になる）

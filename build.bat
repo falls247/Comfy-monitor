@@ -1,13 +1,27 @@
 @echo off
 rem ComfyMonitor をビルドし、単一の exe を publish\ComfyMonitor.exe に出す。
 rem ダブルクリックで実行できる。テストを飛ばすときは「build.bat notest」。
+rem リリースの exe は「build.bat release 1.6.1」で版を固定する（右クリックメニューに出る版）。
+rem 版を付けないときは git のタグから決める（例：1.6.0-2-gbb68c6a。未コミットの変更があれば -dirty）。
 chcp 65001 >nul
 setlocal
 cd /d "%~dp0"
 
 set "EXE=%~dp0publish\ComfyMonitor.exe"
 set "SKIPTEST="
+set "RELVER="
+:args
+if "%~1"=="" goto :args_done
 if /i "%~1"=="notest" set "SKIPTEST=1"
+if /i "%~1"=="release" (
+    set "RELVER=%~2"
+    shift
+)
+shift
+goto :args
+:args_done
+set "VERPROP="
+if defined RELVER set "VERPROP=-p:ReleaseVersion=%RELVER%"
 
 where dotnet >nul 2>&1
 if errorlevel 1 (
@@ -32,7 +46,7 @@ if not defined SKIPTEST (
 )
 
 echo === ビルド（publish） ===
-dotnet publish src\ComfyMonitor -c Release -p:PublishSingleFile=true -o publish
+dotnet publish src\ComfyMonitor -c Release -p:PublishSingleFile=true -o publish %VERPROP%
 if errorlevel 1 (
     echo [エラー] ビルドに失敗した。
     goto :fail
