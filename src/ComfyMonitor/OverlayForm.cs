@@ -51,9 +51,10 @@ internal sealed class OverlayForm : Form
     private bool _expandUp;          // 上へ広げたか（タスクバーの上なら上）。上なら足す行とプレビューを上に置く
     private Rectangle _compactBounds; // 広げる前の位置と大きさ（戻すとき・広げた大きさが変わったときの基準）
 
-    // ダブルクリックの判定用（1 回目の押下でドラッグに入るので、自前で判定する）
-    private long _lastDownMs = -1_000_000;
-    private Point _lastDownPos;
+    // ダブルクリック・トリプルクリックの判定用（1 回目の押下でドラッグに入るので、自前で判定する）。
+    // ダブルクリックはトリプルクリックの途中でもあるので、ダブルクリックの時間だけ待って 3 回目が来なければ確定する
+    private readonly ClickCounter _clicks = new();
+    private readonly System.Windows.Forms.Timer _doubleClickTimer = new();
     private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
 
     // バーの色。ETA（青緑）・GPU（青）・VRAM（紫）と見分けられる色にする
@@ -96,6 +97,30 @@ internal sealed class OverlayForm : Form
     /// <summary>オーバーレイをダブルクリックした（表示モードの切り替え。保存は受け取る側が行う）。</summary>
     public event EventHandler? DisplayModeToggleRequested;
 
+    /// <summary>オーバーレイをトリプルクリックした（メモ欄の出し入れ）。</summary>
+    public event EventHandler? MemoToggleRequested;
+
+    /// <summary>
+    /// オーバーレイに付いて出る窓（メモ欄）。最小表示で広げている間、カーソルがこの窓の上にあっても広げたままにする
+    /// （広げた窓に合わせてメモ欄も動くので、メモ欄へ移ったとたんに縮むと、メモ欄がカーソルの下から逃げる）。
+    /// </summary>
+    private Form? _hoverCompanion;
+
+    // メモ欄のボタン（Issue #15）。メモ欄を出している間だけ、メモ欄に接する行（上に出していれば一番上、下なら一番下）の
+    // 右端に並べる。文字にかかるときはボタン用の行を足す（_memoOwnRow。メモ欄を閉じるまで外さない＝文字の長さが少し
+    // 変わるたびに窓の高さが伸び縮みしないように）。メモ欄が上なら足した分だけ上へ伸ばし、下端の位置を保つ
+    private IReadOnlyList<MemoButton>? _memoButtons;
+    private bool _memoAbove;
+    private bool _memoOwnRow;
+    private bool _memoRowApplied; // 今の大きさにボタン用の行を含めているか
+    private int _hotButton = -1;
+    private readonly ToolTip _buttonTip = new();
+    private Font? _iconFont;
+    private static readonly Color ButtonBack = Color.FromArgb(48, 48, 56);
+    private static readonly Color ButtonHot = Color.FromArgb(78, 78, 92);
+
+    public void SetHoverCompanion(Form? companion) => _hoverCompanion = companion;
+
     public OverlayForm(AppSettings settings, ContextMenuStrip menu)
     {
         FormBorderStyle = FormBorderStyle.None;
@@ -118,6 +143,7 @@ internal sealed class OverlayForm : Form
         _bars.TimeConstantMs = BarAnimator.TimeConstantFor(settings.PollIntervalMs);
         _animTimer.Tick += (_, _) => AnimateBars();
         _displayTimer.Tick += (_, _) => OnDisplayChanged();
+        _doubleClickTimer.Tick += (_, _) => ConfirmDoubleClick();
         UpdateView(null, null, null, null, settings.TempWarnC, null, false, DateTimeOffset.Now,
             default, settings.GetVisibleRows());
         Location = InitialLocation(settings, Size);
@@ -151,6 +177,15 @@ internal sealed class OverlayForm : Form
 
         // モニターの抜き差し・解像度や配置の変更。外したモニターの座標に取り残されると、表示しても見えなくなる。
         // 変更直後は Windows がウィンドウを並べ直している途中で、通知も続けて来るので、落ち着いてから位置を確かめる
+        // メモ欄のボタンを押したときは、オーバーレイを前面化しない（メモ欄の入力を続けられるように）
+        const int WM_MOUSEACTIVATE = 0x0021;
+        const int MA_NOACTIVATE = 3;
+        if (m.Msg == WM_MOUSEACTIVATE && _memoButtons is not null && HitMemoButton(PointToClient(Cursor.Position)) >= 0)
+        {
+            m.Result = MA_NOACTIVATE;
+            return;
+        }
+
         const int WM_DISPLAYCHANGE = 0x007E;
         if (m.Msg == WM_DISPLAYCHANGE)
         {
@@ -529,7 +564,25 @@ internal sealed class OverlayForm : Form
     /// 今描く行。上へ広げたときは、足す行を上に、最小表示の行（CPU・MEM）を下に置く。
     /// 最小表示の行が元の位置から動かないので、乗せているマウスの下の表示が変わらない。
     /// </summary>
-    private Row[] CurrentRows => !_expanded ? _rows : _expandUp ? [.. _extraRows, .. _rows] : [.. _rows, .. _extraRows];
+    private Row[] BaseRows => !_expanded ? _rows : _expandUp ? [.. _extraRows, .. _rows] : [.. _rows, .. _extraRows];
+
+    /// <summary>今描く行。メモ欄のボタン用の行を足すときは、メモ欄の側（上か下）に空の行を足す。</summary>
+    private Row[] CurrentRows
+    {
+        get
+        {
+            var rows = BaseRows;
+            if (!MemoRowShown)
+            {
+                return rows;
+            }
+
+            var blank = new Row("", Normal, null, default);
+            return _memoAbove ? [blank, .. rows] : [.. rows, blank];
+        }
+    }
+
+    private bool MemoRowShown => _memoButtons is not null && _memoOwnRow;
 
     private bool CurrentPreview => _expanded ? _previewEnabled : MainPreview;
 
@@ -576,11 +629,35 @@ internal sealed class OverlayForm : Form
             return;
         }
 
+        DecideMemoRow();
+        bool rowChanged = MemoRowShown != _memoRowApplied;
+        int before = ClientSize.Height;
         var size = SizeFor(CurrentRows.Length, CurrentPreview);
         if (ClientSize != size)
         {
             ClientSize = size;
             _previewDirty = true;
+        }
+
+        if (rowChanged)
+        {
+            _memoRowApplied = MemoRowShown;
+            int dh = size.Height - before;
+            if (_expanded)
+            {
+                // 広げる前の位置と大きさにも足しておく（元に戻したとき、ボタンの行の分だけずれないように）
+                _compactBounds = _memoAbove
+                    ? new Rectangle(_compactBounds.Left, _compactBounds.Top - dh, _compactBounds.Width, _compactBounds.Height + dh)
+                    : new Rectangle(_compactBounds.Left, _compactBounds.Top, _compactBounds.Width, _compactBounds.Height + dh);
+            }
+            else if (_memoAbove && dh != 0)
+            {
+                Location = new Point(Left, Top - dh); // 上に足した行の分だけ上へ伸ばす（下端を動かさない）
+                if (!MemoRowShown)
+                {
+                    LocationCommitted?.Invoke(this, Location); // 行を外して元の位置に戻ったので、保存し直す
+                }
+            }
         }
 
         if (_expanded)
@@ -656,6 +733,7 @@ internal sealed class OverlayForm : Form
         using var g = Graphics.FromImage(frame);
         var box = PreviewBox(rows.Length, size, previewOnTop);
         DrawRows(g, frame.Size, rows, preview && previewOnTop ? box.Bottom : 0);
+        DrawMemoButtons(g, rows, preview, previewOnTop, size);
         if (preview)
         {
             if (box.Width > 0 && box.Height > 0)
@@ -717,6 +795,135 @@ internal sealed class OverlayForm : Form
             using var brush = new SolidBrush(row.TextColor);
             g.DrawString(row.Text, _font, brush, rect, sf);
         }
+    }
+
+    // ---- メモ欄のボタン ----
+
+    /// <summary>メモ欄のボタンを出す（null なら消す）。above はメモ欄をオーバーレイの上に出しているか。</summary>
+    public void SetMemoButtons(IReadOnlyList<MemoButton>? buttons, bool above)
+    {
+        bool same = above == _memoAbove
+            && (buttons is null ? _memoButtons is null : _memoButtons is not null && buttons.SequenceEqual(_memoButtons));
+        if (same)
+        {
+            return;
+        }
+
+        if (buttons is null || above != _memoAbove)
+        {
+            _memoOwnRow = false; // 閉じた・置く側が変わったら、行を足すかを決め直す
+        }
+
+        _memoButtons = buttons;
+        _memoAbove = above;
+        if (buttons is null)
+        {
+            _hotButton = -1;
+            _buttonTip.SetToolTip(this, null);
+        }
+
+        ApplyLayout();
+        Render();
+    }
+
+    /// <summary>ボタンを置く行の文字がボタンにかかるなら、ボタン用の行を足す（一度足したらメモ欄を閉じるまで保つ）。</summary>
+    private void DecideMemoRow()
+    {
+        if (_memoButtons is null || _memoOwnRow)
+        {
+            return;
+        }
+
+        var rows = BaseRows;
+        if (rows.Length == 0)
+        {
+            _memoOwnRow = true;
+            return;
+        }
+
+        var row = _memoAbove ? rows[0] : rows[^1];
+        var size = SizeFor(rows.Length, CurrentPreview);
+        var rect = new Rectangle(Pad, 0, size.Width - Pad * 2, RowHeight - Gap);
+        var buttons = MemoLayout.ButtonRects(rect, _memoButtons.Count, Gap);
+        int textRight = rect.Left + Gap * 2 + TextRenderer.MeasureText(row.Text, _font, Size.Empty, TextFormatFlags.NoPadding).Width;
+        _memoOwnRow = MemoLayout.ButtonsNeedOwnRow(textRight, buttons[^1].Left, Gap * 2);
+    }
+
+    /// <summary>ボタンの位置（クライアント座標）。出していなければ空。</summary>
+    private Rectangle[] MemoButtonRects(Row[] rows, bool preview, bool previewOnTop, Size size)
+    {
+        if (_memoButtons is null || rows.Length == 0)
+        {
+            return [];
+        }
+
+        int offsetY = preview && previewOnTop ? PreviewBox(rows.Length, size, true).Bottom : 0;
+        int i = _memoAbove ? 0 : rows.Length - 1;
+        var row = new Rectangle(Pad, offsetY + Pad + i * RowHeight, size.Width - Pad * 2, RowHeight - Gap);
+        return MemoLayout.ButtonRects(row, _memoButtons.Count, Gap);
+    }
+
+    private int HitMemoButton(Point client)
+    {
+        var rects = MemoButtonRects(CurrentRows, CurrentPreview, PreviewOnTop, ClientSize);
+        return Array.FindIndex(rects, r => r.Contains(client));
+    }
+
+    private void DrawMemoButtons(Graphics g, Row[] rows, bool preview, bool previewOnTop, Size size)
+    {
+        var rects = MemoButtonRects(rows, preview, previewOnTop, size);
+        if (rects.Length == 0 || _memoButtons is null)
+        {
+            return;
+        }
+
+        float px = Math.Max(6f, rects[0].Height * 0.6f);
+        if (_iconFont is null || Math.Abs(_iconFont.Size - px) > 0.01f)
+        {
+            _iconFont?.Dispose();
+            _iconFont = new Font("Segoe MDL2 Assets", px, GraphicsUnit.Pixel);
+        }
+
+        using var center = new StringFormat { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center };
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        for (int i = 0; i < rects.Length; i++)
+        {
+            var b = _memoButtons[i];
+            // 下地は行と同じ透過度で塗る（バーの上に重なっても記号が読めるように）。重ね塗りで濃くならないよう SourceCopy
+            g.CompositingMode = CompositingMode.SourceCopy;
+            using (var back = new SolidBrush(Color.FromArgb(RowAlpha, i == _hotButton && b.Enabled ? ButtonHot : ButtonBack)))
+            {
+                g.FillRectangle(back, rects[i]);
+            }
+
+            g.CompositingMode = CompositingMode.SourceOver;
+            using var fore = new SolidBrush(b.Enabled ? Normal : Color.FromArgb(90, 90, 96));
+            g.DrawString(b.Glyph, _iconFont, fore, rects[i], center);
+        }
+    }
+
+    protected override void OnMouseMove(MouseEventArgs e)
+    {
+        base.OnMouseMove(e);
+        SetHotButton(HitMemoButton(e.Location));
+    }
+
+    protected override void OnMouseLeave(EventArgs e)
+    {
+        base.OnMouseLeave(e);
+        SetHotButton(-1);
+    }
+
+    private void SetHotButton(int index)
+    {
+        if (index == _hotButton)
+        {
+            return;
+        }
+
+        _hotButton = index;
+        _buttonTip.SetToolTip(this, index >= 0 && _memoButtons is { } list ? list[index].Tip : null);
+        Render();
     }
 
     /// <summary>プレビュー枠を不透明なビットマップに描いてキャッシュする。画像・枚数・サイズが変わったときだけ描き直す。</summary>
@@ -880,19 +1087,36 @@ internal sealed class OverlayForm : Form
             return;
         }
 
-        Collapse(); // ドラッグは元の大きさで行う（離した後、乗せたままなら広げ直す）
-        long nowMs = _clock.ElapsedMilliseconds;
-        var pos = Cursor.Position;
-        if (OverlayMode.IsDoubleClick(_lastDownMs, _lastDownPos, nowMs, pos, SystemInformation.DoubleClickTime,
-                SystemInformation.DoubleClickSize))
+        if (HitMemoButton(e.Location) is int hit and >= 0 && _memoButtons is { } buttons)
         {
-            _lastDownMs = -1_000_000; // 3 回目を次のダブルクリックの 1 回目にしない
-            DisplayModeToggleRequested?.Invoke(this, EventArgs.Empty);
+            // メモ欄のボタン。ドラッグ・ダブルクリックの数には入れない
+            if (buttons[hit].Enabled)
+            {
+                buttons[hit].Click();
+            }
+
             return;
         }
 
-        _lastDownMs = nowMs;
-        _lastDownPos = pos;
+        Collapse(); // ドラッグは元の大きさで行う（離した後、乗せたままなら広げ直す）
+        int clicks = _clicks.Press(_clock.ElapsedMilliseconds, Cursor.Position, SystemInformation.DoubleClickTime,
+            SystemInformation.DoubleClickSize);
+        if (clicks == 2)
+        {
+            // 3 回目が来るかもしれないので、すぐには切り替えない（切り替えると窓の大きさが変わり、3 回目が窓の外に落ちる）
+            _doubleClickTimer.Interval = Math.Max(1, SystemInformation.DoubleClickTime);
+            _doubleClickTimer.Stop();
+            _doubleClickTimer.Start();
+            return;
+        }
+
+        if (clicks == ClickCounter.Max)
+        {
+            _doubleClickTimer.Stop(); // ダブルクリックの切り替えは取り消す
+            MemoToggleRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
         Activate(); // Ctrl+ホイールを受け取れるよう前面化する
         const int WM_NCLBUTTONDOWN = 0xA1;
         const int HTCAPTION = 0x2;
@@ -900,6 +1124,14 @@ internal sealed class OverlayForm : Form
         SendMessage(Handle, WM_NCLBUTTONDOWN, HTCAPTION, IntPtr.Zero); // ドラッグ終了まで戻らない
         LocationCommitted?.Invoke(this, Location);
         _hoverClock.Restart(); // 離した後も乗せたままなら、また待ってから広げる
+    }
+
+    /// <summary>ダブルクリックの後、3 回目が来ないまま時間が過ぎた。表示モードを切り替える。</summary>
+    private void ConfirmDoubleClick()
+    {
+        _doubleClickTimer.Stop();
+        _clicks.Reset(); // この後の押下は、新しい 1 回目
+        DisplayModeToggleRequested?.Invoke(this, EventArgs.Empty);
     }
 
     // ---- 表示モードとマウスオーバー ----
@@ -951,7 +1183,10 @@ internal sealed class OverlayForm : Form
 
     private void TrackHover()
     {
-        if (_mode != DisplayMode.Compact || !Visible || IsDisposed || !Bounds.Contains(Cursor.Position))
+        var cursor = Cursor.Position;
+        bool over = Bounds.Contains(cursor)
+            || (_expanded && _hoverCompanion is { Visible: true } companion && companion.Bounds.Contains(cursor));
+        if (_mode != DisplayMode.Compact || !Visible || IsDisposed || !over)
         {
             _hoverTimer.Stop();
             Collapse();
@@ -1007,6 +1242,9 @@ internal sealed class OverlayForm : Form
             _animTimer.Dispose();
             _displayTimer.Dispose();
             _hoverTimer.Dispose();
+            _doubleClickTimer.Dispose();
+            _buttonTip.Dispose();
+            _iconFont?.Dispose();
             _playlist.Dispose();
             _previewLayer?.Dispose();
             _font.Dispose();

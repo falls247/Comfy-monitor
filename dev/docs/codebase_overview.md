@@ -39,7 +39,9 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `Thumbnail.cs` | プレビュー用の縮小画像の生成（`Create`）と、枠に収めるサイズの計算（`Fit`） |
 | `PreviewPlaylist.cs` | スライドする画像の並びと位置。削除された画像を参照で 1 枚ずつ外せる（UI 非依存） |
 | `LayeredWindow.cs` | `UpdateLayeredWindow` のラッパー。ピクセルごとのα値でオーバーレイを画面に出す |
-| `OverlayMode.cs` | 表示モード（`DisplayMode`：選択項目表示／最小表示）。本体に出す行（`MainRows`）、最小表示中にマウスを乗せて広げるときの上端と向き（`Expand`）、モードを変えて大きさが変わったときの位置（`AnchorResize`）、ダブルクリックの判定（`IsDoubleClick`）（UI 非依存） |
+| `OverlayMode.cs` | 表示モード（`DisplayMode`：選択項目表示／最小表示）。本体に出す行（`MainRows`）、最小表示中にマウスを乗せて広げるときの上端と向き（`Expand`）、モードを変えて大きさが変わったときの位置（`AnchorResize`）、ダブルクリックの判定（`IsDoubleClick`）、続けて押した回数（`ClickCounter`：ダブル・トリプルクリックの区別）（UI 非依存） |
+| `MemoForm.cs` | トリプルクリックで出すメモ欄（Issue #15）。オーバーレイに付けて上か下に出す別の窓（オーナーはオーバーレイ）。縁のドラッグで高さを変える。カット・コピー・元に戻す・全消去の操作（ボタンはオーバーレイ側に描く。`MemoButton`）。細いスクロールバー（`MemoScrollBar`）と、行の数・先頭の行を扱う入力欄（`MemoTextBox`）。内容の保存（`MemoStore`：`%APPDATA%\ComfyMonitor\memo.txt`） |
+| `MemoLogic.cs` | メモ欄の元に戻す履歴（`MemoHistory`：既定 20 件、続けた入力は 1 件にまとめる）、置く位置（`MemoLayout.Place`）、ドラッグ後の高さ（`DraggedHeight`）、オーバーレイの行に置くボタンの位置（`ButtonRects`）、行の文字がボタンにかかるか（`ButtonsNeedOwnRow`）、細いスクロールバーのつまみ（`ScrollThumb` / `FirstLineAt`）、コピー・カットの対象（`Target`）（UI 非依存） |
 | `AppVersion.cs` | 右クリックメニューに出す版（Issue #16）。ビルド時に入れた InformationalVersion を読む |
 | `TopmostKeeper.cs` | オーバーレイをタスクバーの上に重ねて置いたとき、タスクバーの下に隠れたら前へ戻す。前面のウィンドウが変わったとき（WinEvent）と 0.5 秒ごとに重なり順を調べる。隠れたかどうかの判定（`FindCoveringTaskbar`）は UI 非依存 |
 | `EtaEstimator.cs` | 直近の成功した 1 件の実行時間から、キューの残り時間と終了時刻を推定する（UI 非依存） |
@@ -95,6 +97,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | 複数 GPU に対応する | `NvmlGpuMonitor` で `nvmlDeviceGetCount` を使い、snapshot を配列にする | 今はオーバーレイが 4 行固定 |
 | README の画像を作り直す | 一時的なテストで `OverlayForm` を作り、`UpdateView` に見本の値を渡す → `SettleBars` → `RenderFrame` を暗い背景に重ねて `assets/overlay.png` / `assets/overlay-preview.png` に保存する | 画面を撮ると、半透明の行の後ろにある画面や、生成した画像が写り込む。そのためアプリの描画処理で描く。プレビューの画像は見本のグラデーションにする。一時テストはコミットしない。STA のスレッドで動かす |
 | リリースの exe を作る | `build.bat release 1.6.1`（`-p:ReleaseVersion=1.6.1` を渡す）→ GitHub のリリース `v1.6.1` | 版を付けずに作ると、git のタグから決めた版（例 `1.6.0-2-gbb68c6a`、未コミットの変更があれば `-dirty`）になる。リリースの時点ではまだタグが無いので、必ず版を付ける。`AppVersionTests` |
+| メモ欄のボタンや履歴を変える | `MemoForm`（ボタン・キー操作）→ `MemoHistory`（履歴の件数・まとめ方）/ `MemoLayout` | `MemoHistoryTests` / `MemoLayoutTests` を直す。履歴はメモリにしか無い（再起動で消える） |
 | ComfyUI の API が変わった | `ComfyClient` / `HistoryParser` | 実際の応答を `HistoryParserTests` に追加する |
 
 ## 7. テスト対応表
@@ -123,6 +126,9 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `TopmostKeeperTests` | オーバーレイより上にあって重なっているタスクバー（`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`）を見つける。重ならなければ何もしない。複数あれば一番上のもの |
 | `OverlayPlacementTests` | 位置の補正は画面全体を基準にする。タスクバーの上の位置は動かさず、画面の外だけ押し戻す。外したモニターや小さいモニターの座標に残った窓は、残った画面の中へ戻す |
 | `AppVersionTests` | メニューの版の表示（`+` 以降のメタデータは出さない、空なら `?`）。ビルドしたアプリに版が入っている |
+| `ClickCounterTests` | 続けた押下を 1〜3 回と数え、4 回目は新しい 1 回目。間が空く・位置がずれると数え直す。ダブルクリックを確定した後の押下は 3 回目にしない |
+| `MemoHistoryTests` | 1 秒以内に続けた入力は 1 件にまとめる。カット・全消去は入力とまとめない。20 件を超えたら古いものから捨てる |
+| `MemoLayoutTests` | 高さは倍率 1 の値で持ち、拡大率を掛けて出す。画面の下半分なら上、上半分なら下に、オーバーレイと同じ幅で置く。入らなければ広いほうに縮める。ドラッグはオーバーレイから遠い縁。コピー・カットは選択範囲、無ければ全文。ボタンは行の右端から左へ並べる。行の文字がボタンにかかるときだけボタン用の行を足す。全消去の確認は既定で出す。つまみは見えている行の割合で、全部見えていれば出さない |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
 
 `dotnet test tests/ComfyMonitor.Tests` で実行する。
@@ -163,6 +169,8 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - 通信量は、既定の通信経路のアダプタ（`GetBestInterface` で 8.8.8.8 への経路を引く。経路表を見るだけで通信はしない）を 10 秒ごとに選び直す。有線がつながっていれば有線、無ければ Wi-Fi になる。`NetworkAdapter` に接続の名前（「Wi-Fi」など）か製品名を書くと固定できる。PDH の Network Interface のインスタンス名は製品名の `( ) # / \` を置き換えたもの（`PdhInstanceName`）。バーは送受信の多いほう × 8 ÷ リンク速度（Current Bandwidth）。Wi-Fi のリンク速度は実際に出る速さより大きいので、バーは短めに出る。
 - 表示モード（Issue #10）：選択項目表示（`Selected`、既定）と最小表示（`Compact`：CPU・MEM だけ、プレビューなし）。メニューの「表示モード」かオーバーレイのダブルクリックで切り替え、settings.json の `DisplayMode` に文字列で保存する（enum のまま保存すると、書き間違えたとき設定ファイル全体が読めず既定値で上書きされるため）。切り替えで大きさが変わったら、画面の下半分にあれば下端を、上半分なら上端をそろえる（`AnchorResize`。タスクバーの上に置いた最小表示を広げても位置がずれない）。
 - ダブルクリックは自前で判定する（`OverlayMode.IsDoubleClick`）。1 回目の押下でドラッグ（`WM_NCLBUTTONDOWN` によるシステムの移動ループ）に入るため。実機では 2 回目の押下が `Clicks=2` で届くことも確認した。
+- トリプルクリックでメモ欄を出し入れする（Issue #15）。ダブルクリックはトリプルクリックの途中でもあるので、2 回目の押下ではすぐに表示モードを変えず、ダブルクリックの時間（`SystemInformation.DoubleClickTime`、既定 500ms）だけ待って 3 回目が来なければ切り替える（`_doubleClickTimer` → `ConfirmDoubleClick`）。そのため表示モードの切り替えは以前より約 0.5 秒遅れる。先に切り替えると窓の大きさが変わり、3 回目が窓の外に落ちる。確定したら `ClickCounter.Reset` で数え直す（直後の押下を 3 回目にしない）。
+- メモ欄（`MemoForm`）は別の窓。オーバーレイはレイヤードウィンドウで、子のコントロール（TextBox）を描けないため。オーバーレイの `LocationChanged` / `SizeChanged` を受けて付いて動き、オーバーレイを隠すと一緒に隠れる。最小表示でマウスを乗せて広げている間は、カーソルがメモ欄の上にあっても広げたままにする（`SetHoverCompanion`。縮むとメモ欄がカーソルの下から逃げるため）。上か下かは `MemoLayout.Place` で決め、つかむ縁（`_grip`）はオーバーレイから遠い側。高さは settings.json の `MemoHeight`（画面に入らないときは縮めて出すが、保存値は変えない）。内容は `memo.txt` に、入力が 1 秒止まったときと終了時に保存する（settings.json に入れると入力のたびに再読み込みが走る）。メモ欄を出していたかは保存しない（起動時は隠したまま）。Ctrl+Z は TextBox 自身ではなく `MemoHistory` を使う。Esc で隠す。入力欄は全面を文字に使う。4 つのボタン（右端から 全消去・元に戻す・コピー・カット）はメモ欄の中ではなく、メモ欄に接するオーバーレイの行（メモ欄が上なら一番上の行、下なら一番下の行）の右端に、オーバーレイが自前で描く（`OverlayForm.SetMemoButtons`。メモ欄を出している間だけ）。押したかは `OnMouseDown` で位置を見て判定し、`WM_MOUSEACTIVATE` に `MA_NOACTIVATE` を返してオーバーレイを前面化しない（メモ欄の入力を続けられるように）。行の文字がボタンにかかるときは、オーバーレイのメモ欄の側に空の行を 1 行足してボタンを置く（`DecideMemoRow`）。バーは行の幅いっぱいなので判定に入れず、ボタンは下地を塗ってバーの上に描く。足した行はメモ欄を閉じるまで外さない（文字の長さが変わるたびに窓が伸び縮みしないように）。メモ欄が上のときは、足した分だけ上へ伸ばして下端を保ち、外したら元の位置に戻して保存し直す。全消去は確認のダイアログを出す（既定は「いいえ」。settings.json の `ConfirmMemoClear` か右クリックメニューの「メモの全消去を確認する」で無効にできる）。メモ欄の透過は、オーバーレイと同じ透過度を窓全体（`Form.Opacity`）にかける。子のコントロールを置く窓はピクセルごとのα値を持てないので、文字も同じだけ透ける。読めなくならないよう 0.5 より薄くはしない（`MemoForm.MinOpacity`）。Ctrl+ホイールの拡大率（`OverlayScale`）はメモ欄にも掛ける（`MemoForm.SetScale`：文字は行と同じ 10pt × 倍率、高さ、つかむ縁の太さ。ボタンは行の高さで描くので自然に合う）。高さ `MemoHeight` は倍率 1 の値で持ち、出すときに倍率を掛ける（`MemoLayout.ScaledHeight` / `BaseHeight`）。拡大中にドラッグしても倍率 1 に直して保存するので、倍率を変えても高さの見え方の割合が変わらない。Windows 標準のスクロールバーは白く浮くので出さず（`ScrollBars.None`）、細いバーを自前で描く。ホイールは `MemoTextBox` が `EM_LINESCROLL` で行送りし、入力やカーソル移動で入力欄が自分でスクロールしたことは `WM_PAINT` の後に先頭の行を比べて知る。
 - 版（Issue #16）は右クリックメニューの「終了」の上に出す。csproj の `SetVersionFromGit` が `git describe --tags --match v[0-9]* --dirty` の結果を InformationalVersion にする。git が無い・タグが無いときは csproj の `Version`。`-p:ReleaseVersion=x.y.z` を渡すと git を見ずにその版にする。SDK が付ける `+<コミットのハッシュ>` は `IncludeSourceRevisionInInformationalVersion=false` で止めた。
 - 最小表示中にマウスを乗せると、`HoverDelayMs`（既定 500ms）後に本体の窓を広げ、選択項目のうち CPU・MEM 以外（`_extraRows`）とプレビューを足す（最初は別の小窓に出していたが、CPU・MEM が二重に出るのでオーナーの指示で取りやめた）。足す物が無ければ広げない（`CanExpand`）。上へ広げたときは、足す行とプレビューを上に、CPU・MEM を下に置く（`CurrentRows` / `PreviewOnTop`）。CPU・MEM の位置が変わらないので、乗せているマウスの下の表示が変わらない。広げている間の位置は保存せず（`KeepOnScreen` は何もしない）、外れたら `Collapse` で元の位置・大きさに戻す。外れたことは `MouseLeave` ではなく 50ms ごとにカーソル位置と今の（広げた）窓の範囲で調べる（`TrackHover`）。押したら（ドラッグ・ダブルクリック）先に元に戻す。
 - オーバーレイはタスクバーの上に重ねて置ける（ユーザーはそこに置いて使う）。位置の補正（`KeepOnScreen`、起動時の `InitialLocation`）は作業領域ではなく画面全体（`Screen.Bounds`）を基準にする。作業領域にすると、タスクバーの上に置いても次の起動や拡大で押し出してしまう（一度そう作って取り消した）。

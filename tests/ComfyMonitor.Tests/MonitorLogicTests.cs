@@ -807,6 +807,7 @@ public class IoMonitorTests
         Assert.Equal(0, IoMonitor.NetFraction(1e6, 1e6, null)); // リンク速度が分からなければ 0
     }
 }
+
 public class AppVersionTests
 {
     [Theory]
@@ -823,5 +824,178 @@ public class AppVersionTests
     {
         // ビルドしたアプリに版が入っている（git が使えなければ csproj の Version、使えればタグから）
         Assert.Matches(@"^\d+\.\d+\.\d+", AppVersion.Raw);
+    }
+}
+
+public class ClickCounterTests
+{
+    private static readonly Size Box = new(4, 4);
+
+    [Fact]
+    public void CountsDoubleAndTriple_ThenStartsOver()
+    {
+        var c = new ClickCounter();
+        var p = new Point(100, 100);
+        Assert.Equal(1, c.Press(0, p, 500, Box));
+        Assert.Equal(2, c.Press(200, p, 500, Box));
+        Assert.Equal(3, c.Press(400, p, 500, Box));
+        Assert.Equal(1, c.Press(600, p, 500, Box)); // 4 回目は新しい 1 回目（続けてメモ欄を開閉しない）
+    }
+
+    [Fact]
+    public void SlowOrMovedPress_IsNewSequence()
+    {
+        var c = new ClickCounter();
+        var p = new Point(100, 100);
+        c.Press(0, p, 500, Box);
+        Assert.Equal(1, c.Press(600, p, 500, Box)); // 間が空いた
+        Assert.Equal(1, c.Press(700, new Point(110, 100), 500, Box)); // 位置がずれた
+    }
+
+    [Fact]
+    public void Reset_AfterConfirmedDoubleClick_DoesNotCountTriple()
+    {
+        // ダブルクリックを確定（表示モードを切り替え）した後の押下は、トリプルクリックにしない
+        var c = new ClickCounter();
+        var p = new Point(100, 100);
+        c.Press(0, p, 500, Box);
+        c.Press(200, p, 500, Box);
+        c.Reset();
+        Assert.Equal(1, c.Press(450, p, 500, Box));
+    }
+}
+
+public class MemoHistoryTests
+{
+    private static MemoState S(string text) => new(text, text.Length, 0);
+
+    [Fact]
+    public void Typing_WithinMergeWindow_IsOneUndoStep()
+    {
+        var h = new MemoHistory();
+        h.PushTyping(S(""), 0);
+        h.PushTyping(S("a"), 300);
+        h.PushTyping(S("ab"), 600);
+        h.PushTyping(S("abc"), 600 + MemoHistory.TypingMergeMs + 1); // 止まってから打った
+        Assert.Equal(2, h.Count);
+        Assert.True(h.TryUndo(out var s1));
+        Assert.Equal("abc", s1.Text);
+        Assert.True(h.TryUndo(out var s2));
+        Assert.Equal("", s2.Text);
+        Assert.False(h.TryUndo(out _));
+    }
+
+    [Fact]
+    public void Action_IsNotMergedWithTyping()
+    {
+        var h = new MemoHistory();
+        h.PushTyping(S(""), 0);
+        h.PushAction(S("abc")); // 全消去の前
+        h.PushTyping(S(""), 100); // 消した直後に打っても、全消去とまとめない
+        Assert.Equal(3, h.Count);
+    }
+
+    [Fact]
+    public void KeepsDefault20_DroppingOldest()
+    {
+        var h = new MemoHistory();
+        for (int i = 0; i < 25; i++)
+        {
+            h.PushAction(S(i.ToString()));
+        }
+
+        Assert.Equal(MemoHistory.DefaultCapacity, h.Count);
+        MemoState last = default;
+        while (h.TryUndo(out var s))
+        {
+            last = s;
+        }
+
+        Assert.Equal("5", last.Text); // 0〜4 は捨てた
+    }
+}
+
+public class MemoLayoutTests
+{
+    private static readonly Rectangle Screen1 = new(0, 0, 1920, 1080);
+
+    [Fact]
+    public void LowerHalf_PlacesAbove_SameWidth()
+    {
+        // タスクバーの上に置いたオーバーレイ（画面の下端）
+        var overlay = new Rectangle(1500, 1040, 250, 40);
+        var (b, above) = MemoLayout.Place(overlay, 160, Screen1, MemoForm.MinHeight);
+        Assert.True(above);
+        Assert.Equal(new Rectangle(1500, 880, 250, 160), b);
+    }
+
+    [Fact]
+    public void UpperHalf_PlacesBelow()
+    {
+        var overlay = new Rectangle(100, 20, 250, 100);
+        var (b, above) = MemoLayout.Place(overlay, 160, Screen1, MemoForm.MinHeight);
+        Assert.False(above);
+        Assert.Equal(new Rectangle(100, 120, 250, 160), b);
+    }
+
+    [Fact]
+    public void NoRoom_ShrinksOnWiderSide()
+    {
+        // どちらにも入らなければ、広いほう（下半分なら上）に入るだけ縮めて出す
+        var (b, above) = MemoLayout.Place(new Rectangle(0, 500, 250, 500), 800, Screen1, MemoForm.MinHeight);
+        Assert.True(above);
+        Assert.Equal(new Rectangle(0, 0, 250, 500), b);
+    }
+
+    [Fact]
+    public void DraggedHeight_FollowsTheFarEdge()
+    {
+        Assert.Equal(200, MemoLayout.DraggedHeight(160, 500, 460, above: true, MemoForm.MinHeight)); // 上の縁を上へ
+        Assert.Equal(200, MemoLayout.DraggedHeight(160, 500, 540, above: false, MemoForm.MinHeight)); // 下の縁を下へ
+        Assert.Equal(MemoForm.MinHeight, MemoLayout.DraggedHeight(160, 500, 900, above: true, MemoForm.MinHeight));
+    }
+
+    [Fact]
+    public void ButtonRects_FromRightEdge_Leftwards()
+    {
+        var r = MemoLayout.ButtonRects(new Rectangle(6, 30, 240, 18), 4, 2);
+        Assert.Equal(new Rectangle(228, 30, 18, 18), r[0]); // 一番右（全消去）
+        Assert.Equal(new Rectangle(208, 30, 18, 18), r[1]);
+        Assert.Equal(new Rectangle(168, 30, 18, 18), r[3]); // 一番左（カット）
+    }
+
+    [Fact]
+    public void ButtonsNeedOwnRow_OnlyWhenTextReachesButtons()
+    {
+        Assert.False(MemoLayout.ButtonsNeedOwnRow(150, 168, 4)); // 余白に収まる
+        Assert.True(MemoLayout.ButtonsNeedOwnRow(165, 168, 4));  // 文字にかかる → 行を足す
+        Assert.True(new AppSettings().ConfirmMemoClear);  // 全消去の確認は既定で出す
+    }
+
+    [Fact]
+    public void ScrollThumb_HiddenWhenAllVisible_ElseProportional()
+    {
+        Assert.Null(MemoLayout.ScrollThumb(0, 5, 8, 100, 12));
+        Assert.Equal((0, 25), MemoLayout.ScrollThumb(0, 40, 10, 100, 12));
+        Assert.Equal((75, 25), MemoLayout.ScrollThumb(30, 40, 10, 100, 12)); // 一番下
+        Assert.Equal((0, 12), MemoLayout.ScrollThumb(0, 1000, 10, 100, 12)); // つまみは小さくしすぎない
+        Assert.Equal(30, MemoLayout.FirstLineAt(100, 40, 10, 100, 25));
+        Assert.Equal(0, MemoLayout.FirstLineAt(0, 40, 10, 100, 25));
+    }
+
+    [Fact]
+    public void Height_ScalesWithOverlay_AndIsStoredAtScale1()
+    {
+        Assert.Equal(320, MemoLayout.ScaledHeight(160, 2.0));
+        Assert.Equal(80, MemoLayout.ScaledHeight(160, 0.5));
+        Assert.Equal(160, MemoLayout.BaseHeight(320, 2.0, MemoForm.MinHeight)); // 拡大中にドラッグしても倍率 1 の値で保存
+        Assert.Equal(MemoForm.MinHeight, MemoLayout.BaseHeight(20, 0.5, MemoForm.MinHeight));
+    }
+
+    [Fact]
+    public void Target_SelectionOrWholeText()
+    {
+        Assert.Equal(("bc", 1, 2), MemoLayout.Target("abcd", 1, 2));
+        Assert.Equal(("abcd", 0, 4), MemoLayout.Target("abcd", 2, 0)); // 選んでいなければ全文
     }
 }
