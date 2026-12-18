@@ -39,6 +39,8 @@ internal sealed class AppSettings
     public bool PreviewEnabled { get; set; } = true; // 「表示する項目」の「画像プレビュー」（OverlayRows.Preview）
     public double PreviewIntervalSec { get; set; } = 3.0;
     public int PreviewMaxImages { get; set; } = 32;
+    public int MemoHeight { get; set; } = 160; // メモ欄（オーバーレイのトリプルクリック）の高さ（倍率 1 の値。画面には OverlayScale を掛けて出す）。縁のドラッグで変わる
+    public bool ConfirmMemoClear { get; set; } = true; // メモ欄のゴミ箱のボタンで、消してよいかを確かめる
 
     public static string Directory =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ComfyMonitor");
@@ -87,6 +89,7 @@ internal sealed class AppSettings
 
         PreviewIntervalSec = double.IsFinite(PreviewIntervalSec) ? Math.Clamp(PreviewIntervalSec, 0.5, 3600) : 3.0;
         PreviewMaxImages = Math.Clamp(PreviewMaxImages, 1, 256);
+        MemoHeight = Math.Clamp(MemoHeight, MemoForm.MinHeight, 4000);
     }
 
     /// <summary>

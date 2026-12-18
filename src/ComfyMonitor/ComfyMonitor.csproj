@@ -10,9 +10,30 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
-    <Version>1.6.0</Version>
+    <Version>1.7.0</Version>
+    <!-- リリースのビルドは -p:ReleaseVersion=1.6.1 で版を固定する（build.bat release 1.6.1）。右クリックメニューに出す -->
+    <Version Condition="'$(ReleaseVersion)' != ''">$(ReleaseVersion)</Version>
+    <!-- 版の後ろにコミットのハッシュ（+abc...）を足さない。ローカルのビルドは SetVersionFromGit が git のタグから決める -->
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
     <Product>ComfyMonitor</Product>
   </PropertyGroup>
+
+  <!--
+    ローカルのビルドの版（Issue #16）。git describe の結果から先頭の v を除いて InformationalVersion にする。
+    タグちょうどなら「1.6.0」、タグより先なら「1.6.0-2-gbb68c6a」、未コミットの変更があれば末尾に「-dirty」。
+    git が無い・タグが無い（浅い clone など）ときは Version のまま。
+  -->
+  <Target Name="SetVersionFromGit" BeforeTargets="GetAssemblyVersion" Condition="'$(ReleaseVersion)' == ''">
+    <Exec Command="git describe --tags --match v[0-9]* --dirty" WorkingDirectory="$(MSBuildProjectDirectory)"
+          ConsoleToMSBuild="true" IgnoreExitCode="true" IgnoreStandardErrorWarningFormat="true"
+          StandardOutputImportance="low" StandardErrorImportance="low">
+      <Output TaskParameter="ConsoleOutput" PropertyName="GitDescribe" />
+      <Output TaskParameter="ExitCode" PropertyName="GitDescribeExitCode" />
+    </Exec>
+    <PropertyGroup Condition="'$(GitDescribeExitCode)' == '0' And '$(GitDescribe)' != ''">
+      <InformationalVersion>$(GitDescribe.Trim().TrimStart('v'))</InformationalVersion>
+    </PropertyGroup>
+  </Target>
 
   <ItemGroup>
     <InternalsVisibleTo Include="ComfyMonitor.Tests" />

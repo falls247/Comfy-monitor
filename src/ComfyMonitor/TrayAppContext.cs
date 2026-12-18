@@ -23,6 +23,9 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly CoolDownTracker _cool = new();
     private readonly NotifyIcon _tray;
     private readonly OverlayForm _overlay;
+    private readonly MemoForm _memo;
+    private readonly ToolStripMenuItem _memoItem;
+    private readonly ToolStripMenuItem _memoConfirmItem;
     private readonly ToolStripMenuItem _overlayItem;
     private readonly ToolStripMenuItem _startupItem;
     private readonly Dictionary<OverlayRows, ToolStripMenuItem> _rowItems = [];
@@ -96,7 +99,12 @@ internal sealed class TrayAppContext : ApplicationContext
         UpdateModeItems();
 
         var menu = new ContextMenuStrip();
+        _memoItem = new ToolStripMenuItem("メモ欄を表示", null, (_, _) => ToggleMemo())
+        {
+            ToolTipText = "オーバーレイのトリプルクリックでも出し入れできる",
+        };
         menu.Items.Add(_overlayItem);
+        menu.Items.Add(_memoItem);
         menu.Items.Add(modeMenu);
         menu.Items.Add(rowsMenu);
         menu.Items.Add("ComfyUI を開く", null, (_, _) => OpenUrl(_settings.BaseUrl));
@@ -110,9 +118,17 @@ internal sealed class TrayAppContext : ApplicationContext
         };
         UpdateCoolDownTooltip();
         menu.Items.Add(_coolDownItem);
+        _memoConfirmItem = new ToolStripMenuItem("メモの全消去を確認する", null, (_, _) => ToggleMemoConfirm())
+        {
+            Checked = settings.ConfirmMemoClear,
+            ToolTipText = "メモ欄のゴミ箱のボタンを押したとき、消してよいかを確かめる",
+        };
+        menu.Items.Add(_memoConfirmItem);
         menu.Items.Add(_startupItem);
         menu.Items.Add("設定ファイルを開く", null, (_, _) => OpenUrl(AppSettings.FilePath));
         menu.Items.Add(new ToolStripSeparator());
+        // 版（Issue #16）。押しても何もしないので無効にして出す
+        menu.Items.Add(new ToolStripMenuItem(AppVersion.Display) { Enabled = false });
         menu.Items.Add("終了", null, (_, _) =>
         {
             _exitReason = "メニューの「終了」";
@@ -146,11 +162,22 @@ internal sealed class TrayAppContext : ApplicationContext
         {
             _settings.OverlayOpacity = o;
             _settings.Save();
+            _memo?.SetOpacity(o); // メモ欄もオーバーレイと同じ透過度にする
         };
         _overlay.DisplayModeToggleRequested += (_, _) => SetDisplayMode(OverlayMode.Toggle(_settings.GetMode()));
+        _overlay.MemoToggleRequested += (_, _) => ToggleMemo();
+        _memo = new MemoForm(_overlay, settings.MemoHeight, settings.OverlayOpacity, settings.OverlayScale) { ConfirmClear = settings.ConfirmMemoClear };
+        _memo.HeightCommitted += (_, h) =>
+        {
+            _settings.MemoHeight = h;
+            _settings.Save();
+        };
+        _memo.VisibleChanged += (_, _) => _memoItem.Checked = _memo.Visible;
+        _overlay.SetHoverCompanion(_memo);
         _overlay.ScaleCommitted += (_, s) =>
         {
             _settings.OverlayScale = s;
+            _memo?.SetScale(s); // メモ欄の文字もオーバーレイと同じ倍率にする
             _settings.Save();
         };
         _overlay.UpdateView(null, null, null, _gpu.Read(), settings.TempWarnC,
@@ -567,6 +594,11 @@ internal sealed class TrayAppContext : ApplicationContext
         }
 
         _overlay.SetHoverDelay(_settings.HoverDelayMs);
+        _memo.SetPreferredHeight(_settings.MemoHeight);
+        _memo.SetOpacity(_settings.OverlayOpacity);
+        _memo.SetScale(_settings.OverlayScale);
+        _memo.ConfirmClear = _settings.ConfirmMemoClear;
+        _memoConfirmItem.Checked = _settings.ConfirmMemoClear;
         _io.SetAdapter(_settings.NetworkAdapter);
         _overlay.SetDisplayMode(_settings.GetMode());
         UpdateModeItems();
@@ -719,6 +751,26 @@ internal sealed class TrayAppContext : ApplicationContext
         _settings.Save();
     }
 
+    /// <summary>メモ欄を出し入れする。オーバーレイを隠しているときは、オーバーレイも出す（メモ欄はオーバーレイに付けて出すため）。</summary>
+    private void ToggleMemo()
+    {
+        if (!_memo.Visible && !_overlay.Visible)
+        {
+            ToggleOverlay();
+        }
+
+        _memo.Toggle();
+        AppLog.Write(_memo.Visible ? "memo: 表示" : "memo: 非表示");
+    }
+
+    private void ToggleMemoConfirm()
+    {
+        _settings.ConfirmMemoClear = !_settings.ConfirmMemoClear;
+        _memo.ConfirmClear = _settings.ConfirmMemoClear;
+        _memoConfirmItem.Checked = _settings.ConfirmMemoClear;
+        _settings.Save();
+    }
+
     private void ToggleStartup()
     {
         try
@@ -762,6 +814,7 @@ internal sealed class TrayAppContext : ApplicationContext
         _tray.Visible = false; // 先に消さないとトレイに残骸が残る
         _tray.Icon?.Dispose();
         _tray.Dispose();
+        _memo.CloseForExit(); // 書きかけのメモを保存する
         _overlay.Close();
         _gpu.Dispose();
         _sys.Dispose();

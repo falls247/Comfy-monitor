@@ -64,3 +64,30 @@ internal static class OverlayMode
         && Math.Abs(now.X - previous.X) <= doubleClickSize.Width / 2
         && Math.Abs(now.Y - previous.Y) <= doubleClickSize.Height / 2;
 }
+
+/// <summary>
+/// 続けて押した回数を数える（UI 非依存）。ダブルクリック（表示モードの切り替え）とトリプルクリック（メモ欄）を見分ける。
+/// 前の押下から <see cref="OverlayMode.IsDoubleClick"/> の範囲内なら続きとして数え、3 回で区切る（4 回目は新しい 1 回目）。
+/// </summary>
+internal sealed class ClickCounter
+{
+    public const int Max = 3;
+
+    private long _lastMs;
+    private Point _lastPos;
+    private int _count;
+
+    /// <summary>押した回数（1〜3）を返す。</summary>
+    public int Press(long nowMs, Point pos, int doubleClickMs, Size doubleClickSize)
+    {
+        bool chained = _count is > 0 and < Max
+            && OverlayMode.IsDoubleClick(_lastMs, _lastPos, nowMs, pos, doubleClickMs, doubleClickSize);
+        _count = chained ? _count + 1 : 1;
+        _lastMs = nowMs;
+        _lastPos = pos;
+        return _count;
+    }
+
+    /// <summary>数え直す（ダブルクリックを確定した後の押下を、3 回目として数えない）。</summary>
+    public void Reset() => _count = 0;
+}
