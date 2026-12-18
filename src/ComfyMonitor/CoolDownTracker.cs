@@ -108,5 +108,17 @@ internal sealed class CoolDownReminder
         return null;
     }
 
+    /// <summary>再通知までの残り時間（オーバーレイの「通知まで」に出す）。待っていなければ null。</summary>
+    public TimeSpan? Remaining(TimeSpan delay, DateTime now)
+    {
+        if (_readyAt is not DateTime at || delay <= TimeSpan.Zero)
+        {
+            return null;
+        }
+
+        var left = delay - (now - at);
+        return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+    }
+
     public void Cancel() => _readyAt = null;
 }

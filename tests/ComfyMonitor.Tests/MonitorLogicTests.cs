@@ -409,6 +409,30 @@ public class CoolDownReminderTests
     }
 
     [Fact]
+    public void Remaining_CountsDownAndClearsAfterFire()
+    {
+        var r = new CoolDownReminder();
+        Assert.Null(r.Remaining(ThreeMin, T0));                                    // 待っていない
+
+        r.Update(Ready, null, 0, ThreeMin, T0);
+        Assert.Equal(TimeSpan.FromSeconds(55), r.Remaining(ThreeMin, T0.AddSeconds(125)));
+
+        r.Update(null, null, 0, ThreeMin, T0.AddMinutes(3));                       // 再通知した
+        Assert.Null(r.Remaining(ThreeMin, T0.AddMinutes(3)));
+    }
+
+    [Theory]
+    [InlineData(42, false, null, "  通知 <42°C")]
+    [InlineData(42, true, null, "  冷却待ち <42°C")]
+    [InlineData(42, false, 125.2, "  通知まで 2min06sec")] // 秒は切り上げ
+    [InlineData(null, false, 125.0, "")]                    // 冷却の通知が OFF
+    public void CoolingLabel_ShowsCountdownWhileReminding(int? thresholdC, bool waiting, double? remindSec, string expected)
+    {
+        TimeSpan? remindIn = remindSec is double s ? TimeSpan.FromSeconds(s) : null;
+        Assert.Equal(expected, OverlayForm.CoolingLabel(thresholdC, waiting, remindIn));
+    }
+
+    [Fact]
     public void ZeroDelayMeansOff()
     {
         var r = new CoolDownReminder();

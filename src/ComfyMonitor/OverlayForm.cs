@@ -215,9 +215,11 @@ internal sealed class OverlayForm : Form
     /// <param name="now">キューが空のときに「完了から何分経ったか」を出すための現在時刻。</param>
     /// <param name="sys">CPU とメモリの値。</param>
     /// <param name="io">ディスクと通信量。Disks は表示するディスクだけに絞ってから渡す。</param>
+    /// <param name="remindIn">冷却完了の再通知を待っている間の残り時間。待っていなければ null。</param>
     /// <param name="visible">「表示する項目」のチェック。実際に出す行は表示モードで決まる（<see cref="OverlayMode.MainRows"/>）。</param>
     public void UpdateView(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu, int tempWarnC, int? coolThresholdC,
-        bool coolWaiting, DateTimeOffset now, SystemSnapshot sys, OverlayRows visible, IoSnapshot? io = null)
+        bool coolWaiting, DateTimeOffset now, SystemSnapshot sys, OverlayRows visible, IoSnapshot? io = null,
+        TimeSpan? remindIn = null)
     {
         // 行はモードやチェックに関係なく全種類を作り、出す行は RefreshRowSets で選ぶ
         // （モードを切り替えたとき、次のポーリングを待たずに出し直せるように）
@@ -311,8 +313,7 @@ internal sealed class OverlayForm : Form
             if (gpu is GpuSnapshot gt)
             {
                 Color tc = TempColor(gt.TempC, tempWarnC);
-                // 通知する温度は常に出す（設定を変えたことが画面で分かるように）。待っている間は「冷却待ち」にする
-                string cooling = coolThresholdC is int c ? (coolWaiting ? $"  冷却待ち <{c}°C" : $"  通知 <{c}°C") : "";
+                string cooling = CoolingLabel(coolThresholdC, coolWaiting, remindIn);
                 Add(OverlayRows.Temp, new Row($"Temp : {gt.TempC,3}°C{cooling}", tc, "temp", default, GradientBar: true));
             }
             else
@@ -503,6 +504,16 @@ internal sealed class OverlayForm : Form
             Render();
         }
     }
+
+    /// <summary>
+    /// Temp の行の後ろに付ける冷却の表示。通知する温度は常に出す（設定を変えたことが画面で分かるように）。
+    /// 冷却を待っている間は「冷却待ち」、冷却完了の再通知を待っている間は温度の代わりに残り時間を出す。
+    /// </summary>
+    internal static string CoolingLabel(int? thresholdC, bool waiting, TimeSpan? remindIn) =>
+        thresholdC is not int c ? ""
+        : waiting ? $"  冷却待ち <{c}°C"
+        : remindIn is TimeSpan r ? $"  通知まで {Format.RemindIn(r)}"
+        : $"  通知 <{c}°C";
 
     internal static Color TempColor(uint tempC, int warnC) =>
         tempC >= warnC + 5 ? Danger : tempC >= warnC ? Warn : Normal;

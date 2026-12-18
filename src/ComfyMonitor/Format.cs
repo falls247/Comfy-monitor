@@ -20,6 +20,13 @@ internal static class Format
         return sec >= 3600 ? $"{sec / 3600}:{sec / 60 % 60:00}:{sec % 60:00}" : $"{sec / 60}:{sec % 60:00}";
     }
 
+    /// <summary>冷却完了の再通知までの残り。秒は切り上げ（0 秒になる前に通知が出る）。例：2min05sec、0min01sec</summary>
+    public static string RemindIn(TimeSpan t)
+    {
+        long sec = (long)Math.Ceiling(Math.Max(0, t.TotalSeconds));
+        return $"{sec / 60}min{sec % 60:00}sec";
+    }
+
     /// <summary>例：12:05 (21:45:12)。終了時刻はローカル時刻で、時・分・秒まで出す。</summary>
     public static string Eta(EtaInfo? eta) =>
         eta is null ? "--" : $"{Countdown(eta.Remaining)} ({eta.FinishAt.ToLocalTime():HH:mm:ss})";

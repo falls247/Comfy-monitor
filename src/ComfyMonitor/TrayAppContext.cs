@@ -257,6 +257,7 @@ internal sealed class TrayAppContext : ApplicationContext
                 : null;
             var remindAfter = _settings.NotifyOnCoolDown ? TimeSpan.FromMinutes(_settings.CoolDownRemindMin) : TimeSpan.Zero;
             var remind = _coolRemind.Update(cooled, done, queue, remindAfter, DateTime.Now);
+            var remindIn = _coolRemind.Remaining(remindAfter, DateTime.Now);
             int? coolThresholdC = _settings.NotifyOnCoolDown ? _settings.CoolDownTempC : null;
             bool coolWaiting = _settings.NotifyOnCoolDown && _cool.IsWaiting;
             if (coolWaiting != _loggedCoolWaiting)
@@ -273,7 +274,7 @@ internal sealed class TrayAppContext : ApplicationContext
             }
 
             _overlay.UpdateView(queue, _lastRun, eta, gpu, _settings.TempWarnC, coolThresholdC, coolWaiting, DateTimeOffset.Now,
-                sys, _settings.GetVisibleRows(), io);
+                sys, _settings.GetVisibleRows(), io, remindIn);
             SetTrayIcon(queue);
             _tray.Text = Truncate(BuildTooltip(queue, _lastRun, eta, gpu, sys, _settings.ShowCpu, _settings.ShowMem), 127);
 
