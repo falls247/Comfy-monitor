@@ -316,6 +316,35 @@ public class PreviewPlaylistTests
     }
 
     [Fact]
+    public void StopAtLast_StaysOnLastAndResumesWhenOff()
+    {
+        Item a = new("a"), b = new("b");
+        using var p = new PreviewPlaylist<Item> { StopAtLast = true };
+        p.Replace([a, b]);
+
+        Assert.Same(b, p.Next);
+        p.MoveTo(b);
+        Assert.Same(b, p.Next); // 一巡したら最後で止まる（存在確認だけ続ける）
+
+        p.StopAtLast = false;
+        Assert.Same(a, p.Next); // 外すと先頭へ戻って回る
+    }
+
+    [Fact]
+    public void StopAtLast_RemovingLast_FallsBackToNewLast()
+    {
+        Item a = new("a"), b = new("b"), c = new("c");
+        using var p = new PreviewPlaylist<Item> { StopAtLast = true };
+        p.Replace([a, b, c]);
+        p.MoveTo(c);
+
+        p.Remove(c); // 止まっていた最後の画像が削除された
+
+        Assert.Same(b, p.Current); // 先頭に戻って再び回らない
+        Assert.Same(b, p.Next);
+    }
+
+    [Fact]
     public void Replace_DisposesOldAndBumpsGeneration()
     {
         Item a = new("a");

@@ -139,6 +139,7 @@ internal sealed class OverlayForm : Form
         _hoverDelayMs = settings.HoverDelayMs;
         _hoverTimer.Tick += (_, _) => TrackHover();
         _slideTimer.Interval = (int)Math.Round(settings.PreviewIntervalSec * 1000);
+        _playlist.StopAtLast = settings.PreviewStopAtLast;
         _slideTimer.Tick += async (_, _) => await AdvanceSlideAsync();
         _bars.TimeConstantMs = BarAnimator.TimeConstantFor(settings.PollIntervalMs);
         _animTimer.Tick += (_, _) => AnimateBars();
@@ -359,6 +360,12 @@ internal sealed class OverlayForm : Form
 
     /// <summary>プレビュー画像の切り替え間隔を変える。</summary>
     public void SetSlideInterval(double seconds) => _slideTimer.Interval = Math.Max(100, (int)Math.Round(seconds * 1000));
+
+    /// <summary>
+    /// 一巡したら最後の画像で止めるか。止めていても切り替えのタイマーは回し続け、最後の画像の存在確認を行う。
+    /// 止めた状態で外すと、次の切り替えから先頭へ戻って回り始める。
+    /// </summary>
+    public void SetSlideStopAtLast(bool stop) => _playlist.StopAtLast = stop;
 
     private void AnimateBars()
     {

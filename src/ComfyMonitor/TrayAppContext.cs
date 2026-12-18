@@ -110,7 +110,15 @@ internal sealed class TrayAppContext : ApplicationContext
         menu.Items.Add("ComfyUI を開く", null, (_, _) => OpenUrl(_settings.BaseUrl));
         menu.Items.Add(new ToolStripSeparator());
         menu.Items.Add(BuildChoiceMenu("更新間隔", PollChoicesSec, () => _settings.PollIntervalMs / 1000.0, SetPollInterval));
-        menu.Items.Add(BuildChoiceMenu("プレビュー切替間隔", SlideChoicesSec, () => _settings.PreviewIntervalSec, SetSlideInterval));
+        var slideMenu = BuildChoiceMenu("プレビュー切替間隔", SlideChoicesSec, () => _settings.PreviewIntervalSec, SetSlideInterval);
+        var stopAtLastItem = new ToolStripMenuItem("最終画像で停止", null, (_, _) => ToggleSlideStopAtLast())
+        {
+            ToolTipText = "プレビューが一巡したら、最後の画像で止める（切替間隔は止まるまでの間隔として使う）",
+        };
+        slideMenu.DropDownItems.Add(new ToolStripSeparator());
+        slideMenu.DropDownItems.Add(stopAtLastItem);
+        slideMenu.DropDownOpening += (_, _) => stopAtLastItem.Checked = _settings.PreviewStopAtLast;
+        menu.Items.Add(slideMenu);
         menu.Items.Add(new ToolStripSeparator());
         _coolDownItem = new ToolStripMenuItem("GPU 冷却完了を通知", null, (_, _) => ToggleCoolDownNotify())
         {
@@ -347,9 +355,13 @@ internal sealed class TrayAppContext : ApplicationContext
         parent.DropDownOpening += (_, _) =>
         {
             double cur = current();
-            foreach (ToolStripMenuItem item in parent.DropDownItems)
+            // 呼び出し側が秒数以外の項目（区切り線など）を足すことがあるので、秒数の項目だけを見る
+            foreach (var item in parent.DropDownItems.OfType<ToolStripMenuItem>())
             {
-                item.Checked = Math.Abs((double)item.Tag! - cur) < 0.001;
+                if (item.Tag is double sec)
+                {
+                    item.Checked = Math.Abs(sec - cur) < 0.001;
+                }
             }
         };
         return parent;
@@ -369,6 +381,13 @@ internal sealed class TrayAppContext : ApplicationContext
         _settings.PreviewIntervalSec = sec;
         _settings.Save();
         _overlay.SetSlideInterval(sec);
+    }
+
+    private void ToggleSlideStopAtLast()
+    {
+        _settings.PreviewStopAtLast = !_settings.PreviewStopAtLast;
+        _settings.Save();
+        _overlay.SetSlideStopAtLast(_settings.PreviewStopAtLast);
     }
 
     /// <summary>
@@ -565,6 +584,7 @@ internal sealed class TrayAppContext : ApplicationContext
         _timer.Interval = _settings.PollIntervalMs;
         _overlay.SetPollInterval(_settings.PollIntervalMs);
         _overlay.SetSlideInterval(_settings.PreviewIntervalSec);
+        _overlay.SetSlideStopAtLast(_settings.PreviewStopAtLast);
         _overlay.SetOpacity(_settings.OverlayOpacity);
         _overlay.SetScale(_settings.OverlayScale);
         _overlay.SetTempBarRange(_settings.TempBarMinC, _settings.TempBarMaxC);
