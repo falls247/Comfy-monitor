@@ -37,7 +37,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `OverlayForm.cs` | 枠なし・最前面のウィンドウ。行を自前で描画し（`OnPaint`）、使用率の背景バー（`BarAnimator` で滑らかに動かす）、画像プレビューのスライド表示、温度の警告色、Ctrl+ホイールでの拡大縮小を扱う |
 | `ComfyClient.cs` | `GET /prompt`、`GET /history?max_items=1`、`GET /view`（画像）を呼ぶ。失敗したら null を返す |
 | `Thumbnail.cs` | プレビュー用の縮小画像の生成（`Create`）と、枠に収めるサイズの計算（`Fit`） |
-| `PreviewPlaylist.cs` | スライドする画像の並びと位置。削除された画像を参照で 1 枚ずつ外せる（UI 非依存） |
+| `PreviewPlaylist.cs` | スライドする画像の並びと位置。削除された画像を参照で 1 枚ずつ外せる。`StopAtLast` で一巡後に最後の画像で止める（UI 非依存） |
 | `LayeredWindow.cs` | `UpdateLayeredWindow` のラッパー。ピクセルごとのα値でオーバーレイを画面に出す |
 | `OverlayMode.cs` | 表示モード（`DisplayMode`：選択項目表示／最小表示）。本体に出す行（`MainRows`）、最小表示中にマウスを乗せて広げるときの上端と向き（`Expand`）、モードを変えて大きさが変わったときの位置（`AnchorResize`）、ダブルクリックの判定（`IsDoubleClick`）、続けて押した回数（`ClickCounter`：ダブル・トリプルクリックの区別）（UI 非依存） |
 | `MemoForm.cs` | トリプルクリックで出すメモ欄（Issue #15）。オーバーレイに付けて上か下に出す別の窓（オーナーはオーバーレイ）。縁のドラッグで高さを変える。カット・コピー・元に戻す・全消去の操作（ボタンはオーバーレイ側に描く。`MemoButton`）。細いスクロールバー（`MemoScrollBar`）と、行の数・先頭の行を扱う入力欄（`MemoTextBox`）。内容の保存（`MemoStore`：`%APPDATA%\ComfyMonitor\memo.txt`） |
@@ -45,7 +45,8 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `AppVersion.cs` | 右クリックメニューに出す版（Issue #16）。ビルド時に入れた InformationalVersion を読む |
 | `TopmostKeeper.cs` | オーバーレイをタスクバーの上に重ねて置いたとき、タスクバーの下に隠れたら前へ戻す。前面のウィンドウが変わったとき（WinEvent）と 0.5 秒ごとに重なり順を調べる。隠れたかどうかの判定（`FindCoveringTaskbar`）は UI 非依存 |
 | `EtaEstimator.cs` | 直近の成功した 1 件の実行時間から、キューの残り時間と終了時刻を推定する（UI 非依存） |
-| `CoolDownTracker.cs` | キュー完了後、GPU 温度が `CoolDownTempC` を下回ったら 1 回だけ知らせる（UI 非依存） |
+| `CoolDownTracker.cs` | キュー完了後、GPU 温度が `CoolDownTempC` を下回ったら 1 回だけ知らせる。`CoolDownReminder` は、その後キューが空のまま `CoolDownRemindMin` 分過ぎたら 1 回だけ再通知する（どちらも UI 非依存） |
+| `NotificationSound.cs` | 通知音の設定値（`SoundQueueDone`・`SoundCoolDown`・`SoundCoolDownRemind`）の解釈（`NotificationSound`、UI 非依存）と、選んだ音でバルーンを出す `BalloonNotifier`（`Shell_NotifyIcon` を P/Invoke） |
 | `BarAnimator.cs` | バーの表示値を目標値へ指数的に近づける（UI 非依存） |
 | `HistoryParser.cs` | history の `status.messages` のタイムスタンプ差から処理時間を出す |
 | `QueueTracker.cs` | キュー数が「>0 → 0」に変わったことを検知し、件数と経過時間をまとめる |
@@ -66,9 +67,9 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 2. `PollAsync` は `ComfyClient.GetQueueRemainingAsync` を呼ぶ。未接続のときは null が返る。
 3. 接続できていれば `GetLastRunAsync` → `HistoryParser.Parse` で `_lastRun` を更新する。未接続の間は前の値を表示し続ける。
 4. `NvmlGpuMonitor.Read` で GPU の値を、`SystemMonitor.Read` で CPU とメモリの値を、`IoMonitor.Read` でディスクと通信量の値を取る（ディスクは `ShowDisks` に入っているものだけに絞って渡す）。「表示する項目」のチェックは `AppSettings.GetVisibleRows()`（`Show*` と `PreviewEnabled` をまとめたフラグ）で `UpdateView` に渡す。`UpdateView` は全種類の行を `_built` に作り、`RefreshRowSets` が本体の行（`OverlayMode.MainRows`：最小表示なら CPU・MEM だけ）と、マウスを乗せて広げたとき足す行（`_extraRows`：チェックした行のうち CPU・MEM 以外）を選ぶ。オーバーレイでは ETA と GPU の間に置き、ツールチップでは切り詰めに備えて末尾に置く。
-5. `EtaEstimator.Update` で ETA（推定終了）を計算し、`CoolDownTracker.Update` で冷却の完了を判定する。通知は `Notify` がまとめて出す。`QueueTracker.Update` が完了を検知したら `ShowBalloonTip` で通知する。
+5. `EtaEstimator.Update` で ETA（推定終了）を計算し、`CoolDownTracker.Update` で冷却の完了を判定し、その結果を `CoolDownReminder.Update` に渡して再通知を判定する（再通知は `NotifyCoolDownRemind` が `Notify` の後に出す）。通知は `Notify` がまとめて出す。`QueueTracker.Update` が完了を検知したら `ShowBalloonTip` で通知する。
 6. `OverlayForm.UpdateView`、`SetTrayIcon`、`_tray.Text` を更新する。`UpdateView` はバーの目標値を `BarAnimator.SetTarget` に渡し、差があれば `_animTimer`（16ms）を動かす。値が収まると `_animTimer` は止まる。
-7. プレビューが ON で、`_lastRun.PromptId` が `_previewPromptId` と違えば、`LoadPreviewAsync` を待たずに開始する。`/view` から取った画像を `Thumbnail.Create` で長辺 768px に縮小し、`PreviewItem` にまとめて `OverlayForm.SetPreviewImages` に渡す（所有権も移る）。取れなかった画像（削除済みなど）は飛ばす。`_slideTimer` は `PreviewIntervalSec` ごとに `AdvanceSlideAsync` を呼ぶ。次に出す画像を `ComfyClient.ImageExistsAsync`（`HEAD /view`）で確かめ、404 なら `PreviewPlaylist.Remove` で外して次を確かめる。1 枚だけのときも、存在確認のためにタイマーを回す。
+7. プレビューが ON で、`_lastRun.PromptId` が `_previewPromptId` と違えば、`LoadPreviewAsync` を待たずに開始する。`/view` から取った画像を `Thumbnail.Create` で長辺 768px に縮小し、`PreviewItem` にまとめて `OverlayForm.SetPreviewImages` に渡す（所有権も移る）。取れなかった画像（削除済みなど）は飛ばす。`_slideTimer` は `PreviewIntervalSec` ごとに `AdvanceSlideAsync` を呼ぶ。次に出す画像を `ComfyClient.ImageExistsAsync`（`HEAD /view`）で確かめ、404 なら `PreviewPlaylist.Remove` で外して次を確かめる。1 枚だけのときも、存在確認のためにタイマーを回す。「最終画像で停止」（`PreviewStopAtLast` → `PreviewPlaylist.StopAtLast`）が ON なら、最後の画像で `Next` が今の画像自身を返すので、タイマーは止めずに存在確認だけを続ける。
 
 ## 5. スレッド規約
 - 処理はすべて UI スレッドで動く（`System.Windows.Forms.Timer` と、await 後に UI のコンテキストへ戻る仕組み）。`ComfyClient` の中だけが `ConfigureAwait(false)` で、呼び出し側は UI のコンテキストに戻る。
@@ -109,6 +110,8 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `PreviewTests` | output 画像を優先し、無ければ temp を使う。縦横比を保って枠に収める。スライドは最後から最初に戻る |
 | `EtaEstimatorTests` | 連続実行のときは直前の終了時刻を、空のキューに投入したときは投入した時刻を開始時刻にする。エラーの実行時間は使わない。履歴が無いとき・キューが空のときは null |
 | `TempBarTests` | 30°C 以下は 0、80°C 以上は 1 で、その間は比例する。色は青→緑→赤 |
+| `NotificationSoundTests` | 通知音の設定値の解釈（空＝Windows 既定、`none`、Media のファイル名、絶対パス、見つからなければ Windows 既定に戻す）とメニューの表示名 |
+| `CoolDownReminderTests` | 冷却完了から指定時間後に 1 回だけ再通知する。キューの再投入・未接続で取り消す。0 分はオフ。残り時間（`Remaining`）と、Temp の行の表示（`OverlayForm.CoolingLabel`：`通知 <42°C`／`冷却待ち <42°C`／`通知まで 2min06sec`） |
 | `CoolDownTrackerTests` | 完了後にしきい値を下回ったら 1 回だけ出す（しきい値ちょうどでは出ない）。冷える前に再投入したら取り消す。完了時点で冷えていればすぐ出す。未接続でも待ち続ける |
 | `BarAnimatorTests` | τ（時定数）経過で約 63% 進み、目標値に吸着して止まる。時定数は更新間隔の 3 割（80〜1500ms） |
 | `OverlayOpacityTests` | Alt+ホイール 1 ノッチで 5% ずつ変え、0.2〜1.0 に収める |
@@ -116,7 +119,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `CoolDownResumeTests` | 起動時の冷却待ちの引き継ぎ（最近終わっていて、まだ熱いときだけ）。`DescribeChanges` の書式 |
 | `SinceFinishedTests` | キューが空のときの ETA 欄（完了 +経過時間（終了時刻））。時計がずれていてもマイナスにしない |
 | `OverlayScaleTests` | Ctrl+ホイール 1 ノッチで 10% ずつ拡大縮小し、0.5〜3.0 倍の範囲に収める（下限は標準の半分） |
-| `PreviewPlaylistTests` | 削除された画像を外すとき、表示中の位置を保ち、外した画像を破棄する。最後の 1 枚まで外しても落ちない |
+| `PreviewPlaylistTests` | 削除された画像を外すとき、表示中の位置を保ち、外した画像を破棄する。最後の 1 枚まで外しても落ちない。`StopAtLast` で最後に留まり、止まっていた画像を外すと新しい末尾に移る（先頭へ戻らない） |
 | `SystemMonitorTests` | CPU 使用率は idle の差 ÷（kernel の差 + user の差）で出す。差が 100ms 分に満たないときと逆行のときは null。`Show*` はキーが無ければ true |
 | `CpuUtilityTests` | CPU 使用率はタスクマネージャーと同じく 100% で止める。NaN は null |
 | `CpuClockTests` | 実効クロックは基本クロック × % Processor Performance（100% 超えあり）。カウンタが取れない（0・NaN）ときは null |
@@ -137,6 +140,8 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - `queue_remaining` には**実行中の 1 件も含まれる**。
 - 生成中（特に最後の画像保存）は ComfyUI の応答が遅れ、ポーリングが一時的にタイムアウトする。`QueueTracker` は `ResetAfter`（15 秒）未満の途切れでは状態を保つ。以前はタイムアウト 1 回でリセットしていたため、完了通知を取りこぼしていた。HTTP のタイムアウトも 2 秒から 5 秒に延ばした。`EtaEstimator` も、途切れたときに状態を消さない。
 - 冷却完了の通知：完了した時点ですでに冷えていれば、完了の通知に 1 行足して 1 回で出す（続けて出すと、後の通知で前の通知が消えるため）。冷える前にキューが >0 に戻ったら取り消す。GPU の値が取れない間は待ち続ける。
+- 通知音：`NotifyIcon.ShowBalloonTip` には「音なし」の指定が無く、選んだ音と Windows の通知音が二重に鳴る。そこで `BalloonNotifier` は NotifyIcon の非公開フィールド `_window`・`_id` をリフレクションで取り、`Shell_NotifyIcon(NIM_MODIFY)` に `NIIF_NOSOUND` を付けて出してから、`SoundPlayer` で選んだ wav を鳴らす。.NET の版上げでフィールド名が変わると取れなくなり、Windows 既定の音で出す（ログに 1 回だけ書く）。版を上げたら通知音を試す。完了と冷却完了を 1 回にまとめて出すときは、完了の音を使う。メニューで音を選ぶと、試聴のために 1 回鳴らす。
+- 冷却完了の再通知（メニュー「冷却完了の再通知」、`CoolDownRemindMin`、0＝オフ）は冷却完了の通知の時刻から数え、1 回だけ出す。キューが >0 になる・新しく完了する・未接続（queue=null）になると取り消す（ComfyUI を閉じた後、翌日の再接続で古い再通知が出ないように）。冷却待ちと違い再起動では引き継がない。分数を途中で変えたら、冷却完了の時刻から数え直す。再通知を待っている間は、Temp の行の `通知 <42°C` の代わりに `通知まで 2min05sec`（`Format.RemindIn`、秒は切り上げ）を出す。表示はポーリングごとに更新する。
 - `AppSettings.Load` は読み込んだ後に保存し直す。版が上がって増えた設定項目も settings.json に書き出される。
 - settings.json を外部で編集すると、`SettingsWatcher` が約 0.3 秒待ってから読み直し、`ApplySettings` で反映する。アプリ自身の保存は `AppSettings.LastWrittenJson` と同じ内容なので無視する（無視しないと、保存→再読み込みを繰り返す）。壊れた JSON のときは、今の設定のまま動く。`ApplySettings` は保存しない。Host/Port を変えたら `ComfyClient` を作り直し、古いほうは 15 秒後に破棄する。GpuIndex を変えたら `NvmlGpuMonitor` を作り直す。
 - キューが空のとき、ETA 欄には最後のプロンプトが終わってからの経過時間を出す（`Format.SinceFinished`）。終了時刻には history の `EndedAt` を使うので、アプリを再起動しても正しい値になる。
@@ -181,7 +186,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - ETA は「直近の成功した 1 件の時間 × 残り件数」から、実行中の 1 件の経過時間を引いて求める。ワークフローや解像度が 1 件ごとに違うキューでは外れる。実行中の 1 件が推定時間を超えたら、その 1 件の残りは 0 とみなす。ETA の行のバーは、実行中の 1 件の推定進み具合を表す。
 - history の outputs には、ワークフロー途中の PreviewImage が出す `type=temp` の画像も入る。プレビューは `output` だけを使い、`output` が無いときだけ `temp` を使う。
 - オーバーレイは `Form.Opacity` を使わず、レイヤードウィンドウにしている。行は `OverlayOpacity` の半透明、プレビュー枠は不透明。`OnPaint` は空で、すべて `Render()` が 32bit ARGB のビットマップに描いて `LayeredWindow.Update` で出す。行の塗りは `SourceCopy` で行う（重ね塗りでα値が濃くならないように）。プレビュー枠は `_previewLayer` にキャッシュし、画像・枚数・サイズが変わったとき（`_previewDirty`）だけ描き直す。非表示の間は `Render()` が何もしないので、表示した時（`OnVisibleChanged`）に描く。
-- 更新間隔とプレビューの切替間隔はトレイメニューから変えられ、すぐに反映されて保存される。settings.json を直接編集した場合も、保存するとすぐに反映される。拡大率は settings.json の `OverlayScale` に保存する。
+- 更新間隔とプレビューの切替間隔（「最終画像で停止」を含む）はトレイメニューから変えられ、すぐに反映されて保存される。settings.json を直接編集した場合も、保存するとすぐに反映される。拡大率は settings.json の `OverlayScale` に保存する。
 - 自動起動は、HKCU の Run キーに `"<exe>" --startup` を登録する。`--startup` 付きで起動したときはオーバーレイを出さない（保存済みの `OverlayVisible` は変えない）。古い版で登録した引数なしの値は、起動時に `RefreshIfEnabled` が書き直す。exe を移動したら登録し直す（メニューの項目をいったんオフにしてからオンにする）。
 - プレビュー画像は、ユーザーがすぐ削除することを前提にしている。縮小してメモリに持つのでファイルはロックしない。削除した画像は、遅くとも次の切り替えのとき（`PreviewIntervalSec` 以内）にスライドから外れる。ComfyUI に接続できないときは `ImageExistsAsync` が null を返し、画像は外さない（再起動しただけでプレビューが空にならないように）。
 

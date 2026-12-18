@@ -24,8 +24,16 @@ internal sealed class PreviewPlaylist<T> : IDisposable where T : class, IDisposa
 
     public T? Current => _items.Count == 0 ? null : _items[Index];
 
-    /// <summary>次に表示する候補。1 枚なら今の画像自身。</summary>
-    public T? Next => _items.Count == 0 ? null : _items[(Index + 1) % _items.Count];
+    /// <summary>
+    /// 一巡したら最後の画像で止める（Issue #18）。止めている間も、最後の画像の存在確認は続ける
+    /// （Next が今の画像自身を返すので、切り替えのタイマーはそのまま回してよい）。
+    /// </summary>
+    public bool StopAtLast { get; set; }
+
+    /// <summary>次に表示する候補。1 枚なら今の画像自身。StopAtLast で最後の画像にいるときも今の画像自身。</summary>
+    public T? Next => _items.Count == 0 ? null
+        : StopAtLast && Index == _items.Count - 1 ? _items[Index]
+        : _items[(Index + 1) % _items.Count];
 
     /// <summary>並びを丸ごと差し替える。古い項目は破棄する。items の所有権はこのクラスに移る。</summary>
     public void Replace(List<T> items)
@@ -50,7 +58,10 @@ internal sealed class PreviewPlaylist<T> : IDisposable where T : class, IDisposa
         return true;
     }
 
-    /// <summary>項目を外して破棄する。今表示中の項目の位置は保つ（表示中の項目を外した場合は、その次に移る）。</summary>
+    /// <summary>
+    /// 項目を外して破棄する。今表示中の項目の位置は保つ（表示中の項目を外した場合は、その次に移る）。
+    /// 末尾の表示中の項目を外したときは、StopAtLast なら新しい末尾に、そうでなければ先頭に移る。
+    /// </summary>
     public bool Remove(T item)
     {
         int i = _items.IndexOf(item);
@@ -68,7 +79,7 @@ internal sealed class PreviewPlaylist<T> : IDisposable where T : class, IDisposa
 
         if (Index >= _items.Count)
         {
-            Index = 0;
+            Index = StopAtLast ? Math.Max(0, _items.Count - 1) : 0;
         }
 
         return true;

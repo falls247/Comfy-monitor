@@ -23,6 +23,11 @@ internal sealed class AppSettings
     public bool NotifyOnQueueDone { get; set; } = true;
     public bool NotifyOnCoolDown { get; set; } = true; // キュー完了後、GPU が CoolDownTempC 未満に冷えたら通知
     public int CoolDownTempC { get; set; } = 42;
+    // 通知音（NotificationSound）。"" は Windows 既定、"none" は鳴らさない、ファイル名は %WINDIR%\Media の wav、絶対パスは任意の wav
+    public string SoundQueueDone { get; set; } = "";
+    public string SoundCoolDown { get; set; } = "";
+    public string SoundCoolDownRemind { get; set; } = "";
+    public int CoolDownRemindMin { get; set; } = 0; // 冷却完了の通知から、キューが空のままこの分数が過ぎたらもう一度通知する。0 は再通知しない
     // オーバーレイに出す行（メニューの「表示する項目」）。全部 false にすると ComfyUI の行だけ出す
     public bool ShowQueue { get; set; } = true;
     public bool ShowLast { get; set; } = true;
@@ -38,6 +43,7 @@ internal sealed class AppSettings
     public string NetworkAdapter { get; set; } = ""; // 空なら既定の通信経路のアダプタ。「Wi-Fi」など接続の名前か、製品名で固定できる
     public bool PreviewEnabled { get; set; } = true; // 「表示する項目」の「画像プレビュー」（OverlayRows.Preview）
     public double PreviewIntervalSec { get; set; } = 3.0;
+    public bool PreviewStopAtLast { get; set; } = false; // プレビューが一巡したら最後の画像で止める（「プレビュー切替間隔」の「最終画像で停止」）
     public int PreviewMaxImages { get; set; } = 32;
     public int MemoHeight { get; set; } = 160; // メモ欄（オーバーレイのトリプルクリック）の高さ（倍率 1 の値。画面には OverlayScale を掛けて出す）。縁のドラッグで変わる
     public bool ConfirmMemoClear { get; set; } = true; // メモ欄のゴミ箱のボタンで、消してよいかを確かめる
@@ -89,6 +95,10 @@ internal sealed class AppSettings
 
         PreviewIntervalSec = double.IsFinite(PreviewIntervalSec) ? Math.Clamp(PreviewIntervalSec, 0.5, 3600) : 3.0;
         PreviewMaxImages = Math.Clamp(PreviewMaxImages, 1, 256);
+        CoolDownRemindMin = Math.Clamp(CoolDownRemindMin, 0, 24 * 60);
+        SoundQueueDone = SoundQueueDone?.Trim() ?? "";
+        SoundCoolDown = SoundCoolDown?.Trim() ?? "";
+        SoundCoolDownRemind = SoundCoolDownRemind?.Trim() ?? "";
         MemoHeight = Math.Clamp(MemoHeight, MemoForm.MinHeight, 4000);
     }
 

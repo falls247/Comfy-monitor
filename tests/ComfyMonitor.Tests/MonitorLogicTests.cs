@@ -316,6 +316,35 @@ public class PreviewPlaylistTests
     }
 
     [Fact]
+    public void StopAtLast_StaysOnLastAndResumesWhenOff()
+    {
+        Item a = new("a"), b = new("b");
+        using var p = new PreviewPlaylist<Item> { StopAtLast = true };
+        p.Replace([a, b]);
+
+        Assert.Same(b, p.Next);
+        p.MoveTo(b);
+        Assert.Same(b, p.Next); // 一巡したら最後で止まる（存在確認だけ続ける）
+
+        p.StopAtLast = false;
+        Assert.Same(a, p.Next); // 外すと先頭へ戻って回る
+    }
+
+    [Fact]
+    public void StopAtLast_RemovingLast_FallsBackToNewLast()
+    {
+        Item a = new("a"), b = new("b"), c = new("c");
+        using var p = new PreviewPlaylist<Item> { StopAtLast = true };
+        p.Replace([a, b, c]);
+        p.MoveTo(c);
+
+        p.Remove(c); // 止まっていた最後の画像が削除された
+
+        Assert.Same(b, p.Current); // 先頭に戻って再び回らない
+        Assert.Same(b, p.Next);
+    }
+
+    [Fact]
     public void Replace_DisposesOldAndBumpsGeneration()
     {
         Item a = new("a");
@@ -346,6 +375,98 @@ public class StartupRegistrationTests
     public void BuildCommand_AddsStartupArg()
     {
         Assert.Equal("\"C:\\a b\\x.exe\" --startup", StartupRegistration.BuildCommand("C:\\a b\\x.exe"));
+    }
+}
+
+public class CoolDownReminderTests
+{
+    private static readonly DateTime T0 = new(2026, 12, 18, 22, 0, 0);
+    private static readonly CoolDownReady Ready = new(40, 68, TimeSpan.FromMinutes(2));
+    private static readonly TimeSpan ThreeMin = TimeSpan.FromMinutes(3);
+
+    [Fact]
+    public void FiresOnceAfterDelayWhileQueueEmpty()
+    {
+        var r = new CoolDownReminder();
+
+        Assert.Null(r.Update(Ready, null, 0, ThreeMin, T0));                       // 冷却完了。ここから数える
+        Assert.Null(r.Update(null, null, 0, ThreeMin, T0.AddSeconds(179)));
+        Assert.Equal(TimeSpan.FromMinutes(3), r.Update(null, null, 0, ThreeMin, T0.AddMinutes(3)));
+        Assert.Null(r.Update(null, null, 0, ThreeMin, T0.AddMinutes(10)));         // 2 回目は出ない
+    }
+
+    [Theory]
+    [InlineData(1)]    // 次のキューを入れた
+    [InlineData(null)] // ComfyUI を閉じた
+    public void CancelledWhenQueueStartsOrDisconnects(int? queue)
+    {
+        var r = new CoolDownReminder();
+        r.Update(Ready, null, 0, ThreeMin, T0);
+
+        Assert.Null(r.Update(null, null, queue, ThreeMin, T0.AddMinutes(1)));
+        Assert.Null(r.Update(null, null, 0, ThreeMin, T0.AddMinutes(5)));          // 空に戻っても出ない
+        Assert.False(r.IsPending);
+    }
+
+    [Fact]
+    public void Remaining_CountsDownAndClearsAfterFire()
+    {
+        var r = new CoolDownReminder();
+        Assert.Null(r.Remaining(ThreeMin, T0));                                    // 待っていない
+
+        r.Update(Ready, null, 0, ThreeMin, T0);
+        Assert.Equal(TimeSpan.FromSeconds(55), r.Remaining(ThreeMin, T0.AddSeconds(125)));
+
+        r.Update(null, null, 0, ThreeMin, T0.AddMinutes(3));                       // 再通知した
+        Assert.Null(r.Remaining(ThreeMin, T0.AddMinutes(3)));
+    }
+
+    [Theory]
+    [InlineData(42, false, null, "  通知 <42°C")]
+    [InlineData(42, true, null, "  冷却待ち <42°C")]
+    [InlineData(42, false, 125.2, "  通知まで 2min06sec")] // 秒は切り上げ
+    [InlineData(null, false, 125.0, "")]                    // 冷却の通知が OFF
+    public void CoolingLabel_ShowsCountdownWhileReminding(int? thresholdC, bool waiting, double? remindSec, string expected)
+    {
+        TimeSpan? remindIn = remindSec is double s ? TimeSpan.FromSeconds(s) : null;
+        Assert.Equal(expected, OverlayForm.CoolingLabel(thresholdC, waiting, remindIn));
+    }
+
+    [Fact]
+    public void ZeroDelayMeansOff()
+    {
+        var r = new CoolDownReminder();
+
+        Assert.Null(r.Update(Ready, null, 0, TimeSpan.Zero, T0));
+        Assert.False(r.IsPending);
+    }
+}
+
+public class NotificationSoundTests
+{
+    private const string Media = @"C:\Windows\Media";
+
+    [Theory]
+    [InlineData("", false, null)]                                   // Windows 既定
+    [InlineData(" NONE ", true, null)]                              // 鳴らさない
+    [InlineData("chimes.wav", true, @"C:\Windows\Media\chimes.wav")] // Media のファイル名
+    [InlineData(@"D:\snd\bell.wav", true, @"D:\snd\bell.wav")]      // 絶対パス
+    [InlineData("missing.wav", false, null)]                        // 見つからなければ Windows 既定に戻す
+    public void Resolve_MapsSettingToChoice(string setting, bool silent, string? file)
+    {
+        var c = NotificationSound.Resolve(setting, Media, p => !p.Contains("missing"));
+
+        Assert.Equal(silent, c.Silent);
+        Assert.Equal(file, c.File);
+    }
+
+    [Theory]
+    [InlineData("", "Windows 既定")]
+    [InlineData("none", "なし")]
+    [InlineData(@"D:\snd\bell.wav", "bell")]
+    public void DisplayName_IsShortForMenu(string setting, string expected)
+    {
+        Assert.Equal(expected, NotificationSound.DisplayName(setting));
     }
 }
 

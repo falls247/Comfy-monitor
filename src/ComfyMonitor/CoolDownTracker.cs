@@ -69,3 +69,56 @@ internal sealed class CoolDownTracker
     /// <summary>通知を OFF にしたときなどに、待機をやめる。</summary>
     public void Cancel() => _waiting = false;
 }
+
+/// <summary>
+/// 冷却完了を知らせた後、キューが空のまま delay が過ぎたら、もう一度だけ知らせる（UI 非依存）。
+/// ・開始：CoolDownTracker が Ready を返したとき（その時刻から数える）
+/// ・取り消し：キューが再び &gt;0 になった・新しく完了した・未接続になった（ComfyUI を閉じたなら知らせる意味がない）・delay が 0
+/// 再通知は 1 回だけ。delay を途中で変えたら、冷却完了の時刻から数え直す。
+/// </summary>
+internal sealed class CoolDownReminder
+{
+    private DateTime? _readyAt;
+
+    public bool IsPending => _readyAt is not null;
+
+    /// <returns>再通知するときは、冷却完了からの経過時間。それ以外は null。</returns>
+    public TimeSpan? Update(CoolDownReady? ready, QueueCompletion? completed, int? queue, TimeSpan delay, DateTime now)
+    {
+        if (ready is not null)
+        {
+            _readyAt = now; // 完了と同じポーリングで冷えていた場合も、ここから数える
+        }
+        else if (completed is not null || queue != 0)
+        {
+            _readyAt = null;
+        }
+
+        if (delay <= TimeSpan.Zero)
+        {
+            _readyAt = null;
+        }
+
+        if (_readyAt is DateTime at && now - at >= delay)
+        {
+            _readyAt = null;
+            return now - at;
+        }
+
+        return null;
+    }
+
+    /// <summary>再通知までの残り時間（オーバーレイの「通知まで」に出す）。待っていなければ null。</summary>
+    public TimeSpan? Remaining(TimeSpan delay, DateTime now)
+    {
+        if (_readyAt is not DateTime at || delay <= TimeSpan.Zero)
+        {
+            return null;
+        }
+
+        var left = delay - (now - at);
+        return left > TimeSpan.Zero ? left : TimeSpan.Zero;
+    }
+
+    public void Cancel() => _readyAt = null;
+}
