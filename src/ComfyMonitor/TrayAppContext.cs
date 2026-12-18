@@ -21,6 +21,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly QueueTracker _tracker = new();
     private readonly EtaEstimator _eta = new();
     private readonly CoolDownTracker _cool = new();
+    private readonly CoolDownReminder _coolRemind = new();
     private readonly NotifyIcon _tray;
     private readonly OverlayForm _overlay;
     private readonly MemoForm _memo;
@@ -126,6 +127,7 @@ internal sealed class TrayAppContext : ApplicationContext
         };
         UpdateCoolDownTooltip();
         menu.Items.Add(_coolDownItem);
+        menu.Items.Add(BuildRemindMenu());
         _memoConfirmItem = new ToolStripMenuItem("メモの全消去を確認する", null, (_, _) => ToggleMemoConfirm())
         {
             Checked = settings.ConfirmMemoClear,
@@ -253,6 +255,8 @@ internal sealed class TrayAppContext : ApplicationContext
             var cooled = _settings.NotifyOnCoolDown
                 ? _cool.Update(done, queue, gpu?.TempC, _settings.CoolDownTempC, DateTime.Now)
                 : null;
+            var remindAfter = _settings.NotifyOnCoolDown ? TimeSpan.FromMinutes(_settings.CoolDownRemindMin) : TimeSpan.Zero;
+            var remind = _coolRemind.Update(cooled, done, queue, remindAfter, DateTime.Now);
             int? coolThresholdC = _settings.NotifyOnCoolDown ? _settings.CoolDownTempC : null;
             bool coolWaiting = _settings.NotifyOnCoolDown && _cool.IsWaiting;
             if (coolWaiting != _loggedCoolWaiting)
@@ -281,6 +285,10 @@ internal sealed class TrayAppContext : ApplicationContext
             }
 
             Notify(done, cooled);
+            if (remind is TimeSpan sinceCooled)
+            {
+                NotifyCoolDownRemind(sinceCooled, gpu?.TempC);
+            }
         }
         catch (Exception ex)
         {
@@ -367,6 +375,41 @@ internal sealed class TrayAppContext : ApplicationContext
         return parent;
     }
 
+    private static readonly int[] RemindChoicesMin = [1, 3, 5, 10];
+
+    /// <summary>
+    /// 冷却完了の再通知の分数を選ぶサブメニュー。0（オフ）と候補の分数から選ぶ。
+    /// 候補にない値も settings.json で指定でき、そのときはどれにもチェックが付かない。
+    /// </summary>
+    private ToolStripMenuItem BuildRemindMenu()
+    {
+        var parent = new ToolStripMenuItem("冷却完了の再通知")
+        {
+            ToolTipText = "冷却完了を通知した後、キューが空のまま指定の分数が過ぎたら、もう一度だけ通知する",
+        };
+        foreach (int min in (int[])[0, .. RemindChoicesMin])
+        {
+            var item = new ToolStripMenuItem(min == 0 ? "オフ" : $"{min} 分後") { Tag = min };
+            item.Click += (_, _) => SetCoolDownRemind(min);
+            parent.DropDownItems.Add(item);
+        }
+
+        parent.DropDownOpening += (_, _) =>
+        {
+            foreach (var item in parent.DropDownItems.OfType<ToolStripMenuItem>())
+            {
+                item.Checked = (int)item.Tag! == _settings.CoolDownRemindMin;
+            }
+        };
+        return parent;
+    }
+
+    private void SetCoolDownRemind(int min)
+    {
+        _settings.CoolDownRemindMin = min;
+        _settings.Save(); // 待っている再通知は、次のポーリングで新しい分数で判定する（冷却完了の時刻から数える）
+    }
+
     private void SetPollInterval(double sec)
     {
         int ms = (int)Math.Round(sec * 1000);
@@ -425,6 +468,16 @@ internal sealed class TrayAppContext : ApplicationContext
                 $"{from}{cooled.TempC}°C（キュー完了から {Format.Countdown(cooled.WaitedSinceDrain)}）\n次のキューを入れられる",
                 ToolTipIcon.Info);
         }
+    }
+
+    /// <summary>冷却完了から CoolDownRemindMin 分、キューが空のままだったときの再通知。</summary>
+    private void NotifyCoolDownRemind(TimeSpan sinceCooled, uint? tempC)
+    {
+        AppLog.Write($"notify cooldown remind: {Format.Countdown(sinceCooled)} / {tempC?.ToString() ?? "?"}°C");
+        string temp = tempC is uint t ? $"GPU {t}°C / " : "";
+        _tray.ShowBalloonTip(5000, "GPU 冷却完了（再通知）",
+            $"{temp}冷却完了から {Format.Countdown(sinceCooled)}、キューは空のまま\n次のキューを入れられる",
+            ToolTipIcon.Info);
     }
 
     // 何度で通知するかが分かるよう、項目名にも温度を出す

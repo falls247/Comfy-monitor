@@ -378,6 +378,46 @@ public class StartupRegistrationTests
     }
 }
 
+public class CoolDownReminderTests
+{
+    private static readonly DateTime T0 = new(2026, 12, 18, 22, 0, 0);
+    private static readonly CoolDownReady Ready = new(40, 68, TimeSpan.FromMinutes(2));
+    private static readonly TimeSpan ThreeMin = TimeSpan.FromMinutes(3);
+
+    [Fact]
+    public void FiresOnceAfterDelayWhileQueueEmpty()
+    {
+        var r = new CoolDownReminder();
+
+        Assert.Null(r.Update(Ready, null, 0, ThreeMin, T0));                       // 冷却完了。ここから数える
+        Assert.Null(r.Update(null, null, 0, ThreeMin, T0.AddSeconds(179)));
+        Assert.Equal(TimeSpan.FromMinutes(3), r.Update(null, null, 0, ThreeMin, T0.AddMinutes(3)));
+        Assert.Null(r.Update(null, null, 0, ThreeMin, T0.AddMinutes(10)));         // 2 回目は出ない
+    }
+
+    [Theory]
+    [InlineData(1)]    // 次のキューを入れた
+    [InlineData(null)] // ComfyUI を閉じた
+    public void CancelledWhenQueueStartsOrDisconnects(int? queue)
+    {
+        var r = new CoolDownReminder();
+        r.Update(Ready, null, 0, ThreeMin, T0);
+
+        Assert.Null(r.Update(null, null, queue, ThreeMin, T0.AddMinutes(1)));
+        Assert.Null(r.Update(null, null, 0, ThreeMin, T0.AddMinutes(5)));          // 空に戻っても出ない
+        Assert.False(r.IsPending);
+    }
+
+    [Fact]
+    public void ZeroDelayMeansOff()
+    {
+        var r = new CoolDownReminder();
+
+        Assert.Null(r.Update(Ready, null, 0, TimeSpan.Zero, T0));
+        Assert.False(r.IsPending);
+    }
+}
+
 public class CoolDownTrackerTests
 {
     private static readonly DateTime T0 = new(2026, 12, 16, 22, 0, 0);

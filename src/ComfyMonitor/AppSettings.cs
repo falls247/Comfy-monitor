@@ -23,6 +23,7 @@ internal sealed class AppSettings
     public bool NotifyOnQueueDone { get; set; } = true;
     public bool NotifyOnCoolDown { get; set; } = true; // キュー完了後、GPU が CoolDownTempC 未満に冷えたら通知
     public int CoolDownTempC { get; set; } = 42;
+    public int CoolDownRemindMin { get; set; } = 0; // 冷却完了の通知から、キューが空のままこの分数が過ぎたらもう一度通知する。0 は再通知しない
     // オーバーレイに出す行（メニューの「表示する項目」）。全部 false にすると ComfyUI の行だけ出す
     public bool ShowQueue { get; set; } = true;
     public bool ShowLast { get; set; } = true;
@@ -90,6 +91,7 @@ internal sealed class AppSettings
 
         PreviewIntervalSec = double.IsFinite(PreviewIntervalSec) ? Math.Clamp(PreviewIntervalSec, 0.5, 3600) : 3.0;
         PreviewMaxImages = Math.Clamp(PreviewMaxImages, 1, 256);
+        CoolDownRemindMin = Math.Clamp(CoolDownRemindMin, 0, 24 * 60);
         MemoHeight = Math.Clamp(MemoHeight, MemoForm.MinHeight, 4000);
     }
 

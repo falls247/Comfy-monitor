@@ -45,7 +45,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `AppVersion.cs` | 右クリックメニューに出す版（Issue #16）。ビルド時に入れた InformationalVersion を読む |
 | `TopmostKeeper.cs` | オーバーレイをタスクバーの上に重ねて置いたとき、タスクバーの下に隠れたら前へ戻す。前面のウィンドウが変わったとき（WinEvent）と 0.5 秒ごとに重なり順を調べる。隠れたかどうかの判定（`FindCoveringTaskbar`）は UI 非依存 |
 | `EtaEstimator.cs` | 直近の成功した 1 件の実行時間から、キューの残り時間と終了時刻を推定する（UI 非依存） |
-| `CoolDownTracker.cs` | キュー完了後、GPU 温度が `CoolDownTempC` を下回ったら 1 回だけ知らせる（UI 非依存） |
+| `CoolDownTracker.cs` | キュー完了後、GPU 温度が `CoolDownTempC` を下回ったら 1 回だけ知らせる。`CoolDownReminder` は、その後キューが空のまま `CoolDownRemindMin` 分過ぎたら 1 回だけ再通知する（どちらも UI 非依存） |
 | `BarAnimator.cs` | バーの表示値を目標値へ指数的に近づける（UI 非依存） |
 | `HistoryParser.cs` | history の `status.messages` のタイムスタンプ差から処理時間を出す |
 | `QueueTracker.cs` | キュー数が「>0 → 0」に変わったことを検知し、件数と経過時間をまとめる |
@@ -66,7 +66,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 2. `PollAsync` は `ComfyClient.GetQueueRemainingAsync` を呼ぶ。未接続のときは null が返る。
 3. 接続できていれば `GetLastRunAsync` → `HistoryParser.Parse` で `_lastRun` を更新する。未接続の間は前の値を表示し続ける。
 4. `NvmlGpuMonitor.Read` で GPU の値を、`SystemMonitor.Read` で CPU とメモリの値を、`IoMonitor.Read` でディスクと通信量の値を取る（ディスクは `ShowDisks` に入っているものだけに絞って渡す）。「表示する項目」のチェックは `AppSettings.GetVisibleRows()`（`Show*` と `PreviewEnabled` をまとめたフラグ）で `UpdateView` に渡す。`UpdateView` は全種類の行を `_built` に作り、`RefreshRowSets` が本体の行（`OverlayMode.MainRows`：最小表示なら CPU・MEM だけ）と、マウスを乗せて広げたとき足す行（`_extraRows`：チェックした行のうち CPU・MEM 以外）を選ぶ。オーバーレイでは ETA と GPU の間に置き、ツールチップでは切り詰めに備えて末尾に置く。
-5. `EtaEstimator.Update` で ETA（推定終了）を計算し、`CoolDownTracker.Update` で冷却の完了を判定する。通知は `Notify` がまとめて出す。`QueueTracker.Update` が完了を検知したら `ShowBalloonTip` で通知する。
+5. `EtaEstimator.Update` で ETA（推定終了）を計算し、`CoolDownTracker.Update` で冷却の完了を判定し、その結果を `CoolDownReminder.Update` に渡して再通知を判定する（再通知は `NotifyCoolDownRemind` が `Notify` の後に出す）。通知は `Notify` がまとめて出す。`QueueTracker.Update` が完了を検知したら `ShowBalloonTip` で通知する。
 6. `OverlayForm.UpdateView`、`SetTrayIcon`、`_tray.Text` を更新する。`UpdateView` はバーの目標値を `BarAnimator.SetTarget` に渡し、差があれば `_animTimer`（16ms）を動かす。値が収まると `_animTimer` は止まる。
 7. プレビューが ON で、`_lastRun.PromptId` が `_previewPromptId` と違えば、`LoadPreviewAsync` を待たずに開始する。`/view` から取った画像を `Thumbnail.Create` で長辺 768px に縮小し、`PreviewItem` にまとめて `OverlayForm.SetPreviewImages` に渡す（所有権も移る）。取れなかった画像（削除済みなど）は飛ばす。`_slideTimer` は `PreviewIntervalSec` ごとに `AdvanceSlideAsync` を呼ぶ。次に出す画像を `ComfyClient.ImageExistsAsync`（`HEAD /view`）で確かめ、404 なら `PreviewPlaylist.Remove` で外して次を確かめる。1 枚だけのときも、存在確認のためにタイマーを回す。「最終画像で停止」（`PreviewStopAtLast` → `PreviewPlaylist.StopAtLast`）が ON なら、最後の画像で `Next` が今の画像自身を返すので、タイマーは止めずに存在確認だけを続ける。
 
@@ -109,6 +109,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `PreviewTests` | output 画像を優先し、無ければ temp を使う。縦横比を保って枠に収める。スライドは最後から最初に戻る |
 | `EtaEstimatorTests` | 連続実行のときは直前の終了時刻を、空のキューに投入したときは投入した時刻を開始時刻にする。エラーの実行時間は使わない。履歴が無いとき・キューが空のときは null |
 | `TempBarTests` | 30°C 以下は 0、80°C 以上は 1 で、その間は比例する。色は青→緑→赤 |
+| `CoolDownReminderTests` | 冷却完了から指定時間後に 1 回だけ再通知する。キューの再投入・未接続で取り消す。0 分はオフ |
 | `CoolDownTrackerTests` | 完了後にしきい値を下回ったら 1 回だけ出す（しきい値ちょうどでは出ない）。冷える前に再投入したら取り消す。完了時点で冷えていればすぐ出す。未接続でも待ち続ける |
 | `BarAnimatorTests` | τ（時定数）経過で約 63% 進み、目標値に吸着して止まる。時定数は更新間隔の 3 割（80〜1500ms） |
 | `OverlayOpacityTests` | Alt+ホイール 1 ノッチで 5% ずつ変え、0.2〜1.0 に収める |
@@ -137,6 +138,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - `queue_remaining` には**実行中の 1 件も含まれる**。
 - 生成中（特に最後の画像保存）は ComfyUI の応答が遅れ、ポーリングが一時的にタイムアウトする。`QueueTracker` は `ResetAfter`（15 秒）未満の途切れでは状態を保つ。以前はタイムアウト 1 回でリセットしていたため、完了通知を取りこぼしていた。HTTP のタイムアウトも 2 秒から 5 秒に延ばした。`EtaEstimator` も、途切れたときに状態を消さない。
 - 冷却完了の通知：完了した時点ですでに冷えていれば、完了の通知に 1 行足して 1 回で出す（続けて出すと、後の通知で前の通知が消えるため）。冷える前にキューが >0 に戻ったら取り消す。GPU の値が取れない間は待ち続ける。
+- 冷却完了の再通知（メニュー「冷却完了の再通知」、`CoolDownRemindMin`、0＝オフ）は冷却完了の通知の時刻から数え、1 回だけ出す。キューが >0 になる・新しく完了する・未接続（queue=null）になると取り消す（ComfyUI を閉じた後、翌日の再接続で古い再通知が出ないように）。冷却待ちと違い再起動では引き継がない。分数を途中で変えたら、冷却完了の時刻から数え直す。
 - `AppSettings.Load` は読み込んだ後に保存し直す。版が上がって増えた設定項目も settings.json に書き出される。
 - settings.json を外部で編集すると、`SettingsWatcher` が約 0.3 秒待ってから読み直し、`ApplySettings` で反映する。アプリ自身の保存は `AppSettings.LastWrittenJson` と同じ内容なので無視する（無視しないと、保存→再読み込みを繰り返す）。壊れた JSON のときは、今の設定のまま動く。`ApplySettings` は保存しない。Host/Port を変えたら `ComfyClient` を作り直し、古いほうは 15 秒後に破棄する。GpuIndex を変えたら `NvmlGpuMonitor` を作り直す。
 - キューが空のとき、ETA 欄には最後のプロンプトが終わってからの経過時間を出す（`Format.SinceFinished`）。終了時刻には history の `EndedAt` を使うので、アプリを再起動しても正しい値になる。
