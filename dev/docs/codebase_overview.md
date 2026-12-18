@@ -46,6 +46,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `TopmostKeeper.cs` | オーバーレイをタスクバーの上に重ねて置いたとき、タスクバーの下に隠れたら前へ戻す。前面のウィンドウが変わったとき（WinEvent）と 0.5 秒ごとに重なり順を調べる。隠れたかどうかの判定（`FindCoveringTaskbar`）は UI 非依存 |
 | `EtaEstimator.cs` | 直近の成功した 1 件の実行時間から、キューの残り時間と終了時刻を推定する（UI 非依存） |
 | `CoolDownTracker.cs` | キュー完了後、GPU 温度が `CoolDownTempC` を下回ったら 1 回だけ知らせる。`CoolDownReminder` は、その後キューが空のまま `CoolDownRemindMin` 分過ぎたら 1 回だけ再通知する（どちらも UI 非依存） |
+| `NotificationSound.cs` | 通知音の設定値（`SoundQueueDone`・`SoundCoolDown`・`SoundCoolDownRemind`）の解釈（`NotificationSound`、UI 非依存）と、選んだ音でバルーンを出す `BalloonNotifier`（`Shell_NotifyIcon` を P/Invoke） |
 | `BarAnimator.cs` | バーの表示値を目標値へ指数的に近づける（UI 非依存） |
 | `HistoryParser.cs` | history の `status.messages` のタイムスタンプ差から処理時間を出す |
 | `QueueTracker.cs` | キュー数が「>0 → 0」に変わったことを検知し、件数と経過時間をまとめる |
@@ -109,6 +110,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `PreviewTests` | output 画像を優先し、無ければ temp を使う。縦横比を保って枠に収める。スライドは最後から最初に戻る |
 | `EtaEstimatorTests` | 連続実行のときは直前の終了時刻を、空のキューに投入したときは投入した時刻を開始時刻にする。エラーの実行時間は使わない。履歴が無いとき・キューが空のときは null |
 | `TempBarTests` | 30°C 以下は 0、80°C 以上は 1 で、その間は比例する。色は青→緑→赤 |
+| `NotificationSoundTests` | 通知音の設定値の解釈（空＝Windows 既定、`none`、Media のファイル名、絶対パス、見つからなければ Windows 既定に戻す）とメニューの表示名 |
 | `CoolDownReminderTests` | 冷却完了から指定時間後に 1 回だけ再通知する。キューの再投入・未接続で取り消す。0 分はオフ。残り時間（`Remaining`）と、Temp の行の表示（`OverlayForm.CoolingLabel`：`通知 <42°C`／`冷却待ち <42°C`／`通知まで 2min06sec`） |
 | `CoolDownTrackerTests` | 完了後にしきい値を下回ったら 1 回だけ出す（しきい値ちょうどでは出ない）。冷える前に再投入したら取り消す。完了時点で冷えていればすぐ出す。未接続でも待ち続ける |
 | `BarAnimatorTests` | τ（時定数）経過で約 63% 進み、目標値に吸着して止まる。時定数は更新間隔の 3 割（80〜1500ms） |
@@ -138,6 +140,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - `queue_remaining` には**実行中の 1 件も含まれる**。
 - 生成中（特に最後の画像保存）は ComfyUI の応答が遅れ、ポーリングが一時的にタイムアウトする。`QueueTracker` は `ResetAfter`（15 秒）未満の途切れでは状態を保つ。以前はタイムアウト 1 回でリセットしていたため、完了通知を取りこぼしていた。HTTP のタイムアウトも 2 秒から 5 秒に延ばした。`EtaEstimator` も、途切れたときに状態を消さない。
 - 冷却完了の通知：完了した時点ですでに冷えていれば、完了の通知に 1 行足して 1 回で出す（続けて出すと、後の通知で前の通知が消えるため）。冷える前にキューが >0 に戻ったら取り消す。GPU の値が取れない間は待ち続ける。
+- 通知音：`NotifyIcon.ShowBalloonTip` には「音なし」の指定が無く、選んだ音と Windows の通知音が二重に鳴る。そこで `BalloonNotifier` は NotifyIcon の非公開フィールド `_window`・`_id` をリフレクションで取り、`Shell_NotifyIcon(NIM_MODIFY)` に `NIIF_NOSOUND` を付けて出してから、`SoundPlayer` で選んだ wav を鳴らす。.NET の版上げでフィールド名が変わると取れなくなり、Windows 既定の音で出す（ログに 1 回だけ書く）。版を上げたら通知音を試す。完了と冷却完了を 1 回にまとめて出すときは、完了の音を使う。メニューで音を選ぶと、試聴のために 1 回鳴らす。
 - 冷却完了の再通知（メニュー「冷却完了の再通知」、`CoolDownRemindMin`、0＝オフ）は冷却完了の通知の時刻から数え、1 回だけ出す。キューが >0 になる・新しく完了する・未接続（queue=null）になると取り消す（ComfyUI を閉じた後、翌日の再接続で古い再通知が出ないように）。冷却待ちと違い再起動では引き継がない。分数を途中で変えたら、冷却完了の時刻から数え直す。再通知を待っている間は、Temp の行の `通知 <42°C` の代わりに `通知まで 2min05sec`（`Format.RemindIn`、秒は切り上げ）を出す。表示はポーリングごとに更新する。
 - `AppSettings.Load` は読み込んだ後に保存し直す。版が上がって増えた設定項目も settings.json に書き出される。
 - settings.json を外部で編集すると、`SettingsWatcher` が約 0.3 秒待ってから読み直し、`ApplySettings` で反映する。アプリ自身の保存は `AppSettings.LastWrittenJson` と同じ内容なので無視する（無視しないと、保存→再読み込みを繰り返す）。壊れた JSON のときは、今の設定のまま動く。`ApplySettings` は保存しない。Host/Port を変えたら `ComfyClient` を作り直し、古いほうは 15 秒後に破棄する。GpuIndex を変えたら `NvmlGpuMonitor` を作り直す。

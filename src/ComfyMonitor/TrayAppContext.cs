@@ -128,6 +128,11 @@ internal sealed class TrayAppContext : ApplicationContext
         UpdateCoolDownTooltip();
         menu.Items.Add(_coolDownItem);
         menu.Items.Add(BuildRemindMenu());
+        var soundMenu = new ToolStripMenuItem("通知音");
+        soundMenu.DropDownItems.Add(BuildSoundMenu("キュー完了", () => _settings.SoundQueueDone, v => _settings.SoundQueueDone = v));
+        soundMenu.DropDownItems.Add(BuildSoundMenu("GPU 冷却完了", () => _settings.SoundCoolDown, v => _settings.SoundCoolDown = v));
+        soundMenu.DropDownItems.Add(BuildSoundMenu("冷却完了の再通知", () => _settings.SoundCoolDownRemind, v => _settings.SoundCoolDownRemind = v));
+        menu.Items.Add(soundMenu);
         _memoConfirmItem = new ToolStripMenuItem("メモの全消去を確認する", null, (_, _) => ToggleMemoConfirm())
         {
             Checked = settings.ConfirmMemoClear,
@@ -405,6 +410,74 @@ internal sealed class TrayAppContext : ApplicationContext
         return parent;
     }
 
+    /// <summary>
+    /// 1 つの通知の音を選ぶサブメニュー。選ぶと保存し、その音を 1 回鳴らして試聴できるようにする。
+    /// 候補にないファイル（settings.json で指定・「ファイルを選ぶ」）は、「ファイルを選ぶ」の項目にチェックと名前を出す。
+    /// </summary>
+    private ToolStripMenuItem BuildSoundMenu(string title, Func<string> current, Action<string> set)
+    {
+        var parent = new ToolStripMenuItem(title);
+        void Choose(string value)
+        {
+            set(value);
+            _settings.Save();
+            if (NotificationSound.Resolve(value, NotificationSound.MediaDirectory, File.Exists).File is string file)
+            {
+                NotificationSound.Play(file);
+            }
+        }
+
+        ToolStripMenuItem Item(string value)
+        {
+            var item = new ToolStripMenuItem(NotificationSound.DisplayName(value)) { Tag = value };
+            item.Click += (_, _) => Choose(value);
+            return item;
+        }
+
+        parent.DropDownItems.Add(Item(NotificationSound.WindowsDefault));
+        parent.DropDownItems.Add(Item(NotificationSound.None));
+        parent.DropDownItems.Add(new ToolStripSeparator());
+        foreach (string name in NotificationSound.Presets.Where(n => File.Exists(Path.Combine(NotificationSound.MediaDirectory, n))))
+        {
+            parent.DropDownItems.Add(Item(name));
+        }
+
+        parent.DropDownItems.Add(new ToolStripSeparator());
+        var fileItem = new ToolStripMenuItem("ファイルを選ぶ…");
+        fileItem.Click += (_, _) =>
+        {
+            using var dlg = new OpenFileDialog
+            {
+                Title = $"{title}の通知音",
+                Filter = "WAV ファイル (*.wav)|*.wav",
+                InitialDirectory = NotificationSound.MediaDirectory,
+            };
+            if (dlg.ShowDialog() == DialogResult.OK)
+            {
+                Choose(dlg.FileName);
+            }
+        };
+        parent.DropDownItems.Add(fileItem);
+
+        parent.DropDownOpening += (_, _) =>
+        {
+            string cur = current();
+            bool matched = false;
+            foreach (var item in parent.DropDownItems.OfType<ToolStripMenuItem>())
+            {
+                if (item.Tag is string v)
+                {
+                    item.Checked = string.Equals(v, cur, StringComparison.OrdinalIgnoreCase);
+                    matched |= item.Checked;
+                }
+            }
+
+            fileItem.Checked = !matched;
+            fileItem.Text = matched ? "ファイルを選ぶ…" : $"ファイルを選ぶ…（{NotificationSound.DisplayName(cur)}）";
+        };
+        return parent;
+    }
+
     private void SetCoolDownRemind(int min)
     {
         _settings.CoolDownRemindMin = min;
@@ -459,15 +532,16 @@ internal sealed class TrayAppContext : ApplicationContext
                 text += $"\nGPU {cooled.TempC}°C：冷えているので、次のキューを入れられる";
             }
 
-            _tray.ShowBalloonTip(5000, "ComfyUI キュー完了", text,
-                _lastRun?.Status == "error" ? ToolTipIcon.Warning : ToolTipIcon.Info);
+            // 完了と冷却完了をまとめて出すときも、完了の通知音を使う
+            BalloonNotifier.Show(_tray, 5000, "ComfyUI キュー完了", text,
+                _lastRun?.Status == "error" ? ToolTipIcon.Warning : ToolTipIcon.Info, _settings.SoundQueueDone);
         }
         else if (cooled is not null)
         {
             string from = cooled.TempAtDrain is uint t0 ? $"{t0}°C → " : "";
-            _tray.ShowBalloonTip(5000, "GPU 冷却完了",
+            BalloonNotifier.Show(_tray, 5000, "GPU 冷却完了",
                 $"{from}{cooled.TempC}°C（キュー完了から {Format.Countdown(cooled.WaitedSinceDrain)}）\n次のキューを入れられる",
-                ToolTipIcon.Info);
+                ToolTipIcon.Info, _settings.SoundCoolDown);
         }
     }
 
@@ -476,9 +550,9 @@ internal sealed class TrayAppContext : ApplicationContext
     {
         AppLog.Write($"notify cooldown remind: {Format.Countdown(sinceCooled)} / {tempC?.ToString() ?? "?"}°C");
         string temp = tempC is uint t ? $"GPU {t}°C / " : "";
-        _tray.ShowBalloonTip(5000, "GPU 冷却完了（再通知）",
+        BalloonNotifier.Show(_tray, 5000, "GPU 冷却完了（再通知）",
             $"{temp}冷却完了から {Format.Countdown(sinceCooled)}、キューは空のまま\n次のキューを入れられる",
-            ToolTipIcon.Info);
+            ToolTipIcon.Info, _settings.SoundCoolDownRemind);
     }
 
     // 何度で通知するかが分かるよう、項目名にも温度を出す

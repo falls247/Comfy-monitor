@@ -442,6 +442,34 @@ public class CoolDownReminderTests
     }
 }
 
+public class NotificationSoundTests
+{
+    private const string Media = @"C:\Windows\Media";
+
+    [Theory]
+    [InlineData("", false, null)]                                   // Windows 既定
+    [InlineData(" NONE ", true, null)]                              // 鳴らさない
+    [InlineData("chimes.wav", true, @"C:\Windows\Media\chimes.wav")] // Media のファイル名
+    [InlineData(@"D:\snd\bell.wav", true, @"D:\snd\bell.wav")]      // 絶対パス
+    [InlineData("missing.wav", false, null)]                        // 見つからなければ Windows 既定に戻す
+    public void Resolve_MapsSettingToChoice(string setting, bool silent, string? file)
+    {
+        var c = NotificationSound.Resolve(setting, Media, p => !p.Contains("missing"));
+
+        Assert.Equal(silent, c.Silent);
+        Assert.Equal(file, c.File);
+    }
+
+    [Theory]
+    [InlineData("", "Windows 既定")]
+    [InlineData("none", "なし")]
+    [InlineData(@"D:\snd\bell.wav", "bell")]
+    public void DisplayName_IsShortForMenu(string setting, string expected)
+    {
+        Assert.Equal(expected, NotificationSound.DisplayName(setting));
+    }
+}
+
 public class CoolDownTrackerTests
 {
     private static readonly DateTime T0 = new(2026, 12, 16, 22, 0, 0);
