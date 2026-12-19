@@ -1199,8 +1199,20 @@ internal sealed class OverlayForm : Form
         _hoverTimer.Start();
     }
 
+    /// <summary>右クリックメニュー（トレイと共用）を開いている。サブメニューはこれが開いている間だけ出る。</summary>
+    private bool MenuOpen => ContextMenuStrip is { IsDisposed: false, Visible: true };
+
     private void TrackHover()
     {
+        if (MenuOpen)
+        {
+            // メニューを開いている間は広げも戻しもしない。カーソルがメニューへ移った途端に縮めると、
+            // メニューだけが広げた窓の位置に取り残され、オーバーレイと離れた場所に出たように見える（Issue #20）。
+            // 閉じた後の確認で、外れていれば戻す（乗せたままなら、また待ってから広げる）
+            _hoverClock.Restart();
+            return;
+        }
+
         var cursor = Cursor.Position;
         bool over = Bounds.Contains(cursor)
             || (_expanded && _hoverCompanion is { Visible: true } companion && companion.Bounds.Contains(cursor));
@@ -1248,7 +1260,7 @@ internal sealed class OverlayForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        _topmostKeeper ??= new TopmostKeeper(this);
+        _topmostKeeper ??= new TopmostKeeper(this, () => MenuOpen);
     }
 
     protected override void Dispose(bool disposing)

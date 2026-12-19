@@ -765,6 +765,30 @@ public class TopmostKeeperTests
         };
         Assert.Equal(1, TopmostKeeper.FindCoveringTaskbar(above, OnTaskbar));
     }
+
+    // Issue #20：タスクバーとオーバーレイの間に右クリックメニューが入ったとき、オーバーレイを上げるとメニューを覆う
+    [Fact]
+    public void FindCoveringTaskbar_OwnMenuBetween_DoesNotRaise()
+    {
+        var above = new List<ZWindow>
+        {
+            new(1, "WindowsForms10.Window.808.app.0.1", new Rectangle(2900, 1000, 250, 420), Own: true),
+            new(2, "Shell_TrayWnd", Taskbar),
+        };
+        Assert.Equal(-1, TopmostKeeper.FindCoveringTaskbar(above, OnTaskbar));
+    }
+
+    [Fact]
+    public void FindCoveringTaskbar_OwnWindowNotOverlappingOrAboveTaskbar_StillRaises()
+    {
+        var above = new List<ZWindow>
+        {
+            new(1, "WindowsForms10.Window.8.app.0.1", new Rectangle(2885, 1100, 229, 200), Own: true), // メモ欄（重ならない）
+            new(2, "Shell_TrayWnd", Taskbar),
+            new(3, "WindowsForms10.Window.808.app.0.1", new Rectangle(2900, 1000, 250, 420), Own: true), // タスクバーより上のメニュー
+        };
+        Assert.Equal(1, TopmostKeeper.FindCoveringTaskbar(above, OnTaskbar));
+    }
 }
 
 public class OverlayPlacementTests

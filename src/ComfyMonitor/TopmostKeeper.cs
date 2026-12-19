@@ -3,8 +3,8 @@ using System.Text;
 
 namespace ComfyMonitor;
 
-/// <summary>重なり順で、あるウィンドウより上にあるウィンドウ 1 つ分の情報。</summary>
-internal readonly record struct ZWindow(IntPtr Handle, string ClassName, Rectangle Bounds);
+/// <summary>重なり順で、あるウィンドウより上にあるウィンドウ 1 つ分の情報。Own は自分のプロセスの窓（右クリックメニュー・ツールチップ・メモ欄など）。</summary>
+internal readonly record struct ZWindow(IntPtr Handle, string ClassName, Rectangle Bounds, bool Own = false);
 
 /// <summary>
 /// オーバーレイをタスクバーの上に重ねて置いたとき、タスクバーの下に隠れないようにする。
@@ -13,6 +13,8 @@ internal readonly record struct ZWindow(IntPtr Handle, string ClassName, Rectang
 /// 前面のウィンドウが変わったとき（WinEvent）と一定間隔（Timer）で重なり順を調べ、
 /// オーバーレイに重なるタスクバーが上にあれば、オーバーレイをそのタスクバーのすぐ上へ移す。
 /// 最前面（HWND_TOPMOST）へは移さないので、タスクバーから開いた画面（カレンダー・通知など）は隠さない。
+/// 右クリックメニューを開いている間は動かさない。メニューは TopMost の別窓で、タスクバーとオーバーレイの間に入ることがあり、
+/// そのときオーバーレイをタスクバーの上へ移すとメニューを飛び越えて覆い、メニューが選べなくなる（Issue #20）。
 /// UI スレッドで作る。WinEvent のコールバックも UI スレッドのメッセージループで届く。
 /// </summary>
 internal sealed class TopmostKeeper : IDisposable
@@ -21,15 +23,19 @@ internal sealed class TopmostKeeper : IDisposable
     private static readonly TimeSpan LogInterval = TimeSpan.FromMinutes(1);
 
     private readonly Form _form;
+    private readonly Func<bool> _paused;
+    private static readonly uint OwnProcessId = (uint)Environment.ProcessId;
     private readonly WinEventProc _proc; // GC に回収されないよう保持する
     private readonly IntPtr _hook;
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = CheckIntervalMs };
     private DateTime _lastLog = DateTime.MinValue;
     private int _raisedSinceLog;
 
-    public TopmostKeeper(Form form)
+    /// <param name="paused">true の間は重なり順を変えない（右クリックメニューを開いている間など）。</param>
+    public TopmostKeeper(Form form, Func<bool> paused)
     {
         _form = form;
+        _paused = paused;
         _proc = (_, _, _, _, _, _, _) => Check();
         _hook = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND, IntPtr.Zero, _proc, 0, 0,
             WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS);
@@ -40,6 +46,8 @@ internal sealed class TopmostKeeper : IDisposable
     /// <summary>
     /// above（自分の 1 つ上から順に上へ）の中で、self に重なるタスクバーのうち一番上のものの位置。無ければ -1。
     /// 一番上のタスクバーのすぐ上へ移せば、重なるタスクバーはすべて自分より下になる。
+    /// 自分とそのタスクバーの間に、自分に重なる自プロセスの窓（右クリックメニュー・ツールチップなど）があれば -1。
+    /// 移すとその窓を飛び越えて覆ってしまうため。その窓が閉じた後の確認で移す。
     /// </summary>
     internal static int FindCoveringTaskbar(IReadOnlyList<ZWindow> above, Rectangle self)
     {
@@ -52,6 +60,14 @@ internal sealed class TopmostKeeper : IDisposable
             }
         }
 
+        for (int i = 0; i < found; i++)
+        {
+            if (above[i].Own && above[i].Bounds.IntersectsWith(self))
+            {
+                return -1;
+            }
+        }
+
         return found;
     }
 
@@ -60,7 +76,7 @@ internal sealed class TopmostKeeper : IDisposable
 
     private void Check()
     {
-        if (_form.IsDisposed || !_form.IsHandleCreated || !_form.Visible)
+        if (_form.IsDisposed || !_form.IsHandleCreated || !_form.Visible || _paused())
         {
             return;
         }
@@ -107,7 +123,8 @@ internal sealed class TopmostKeeper : IDisposable
 
             cls.Clear();
             GetClassName(h, cls, cls.Capacity);
-            list.Add(new ZWindow(h, cls.ToString(), Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom)));
+            GetWindowThreadProcessId(h, out uint pid);
+            list.Add(new ZWindow(h, cls.ToString(), Rectangle.FromLTRB(r.Left, r.Top, r.Right, r.Bottom), pid == OwnProcessId));
         }
 
         return list;
@@ -157,6 +174,9 @@ internal sealed class TopmostKeeper : IDisposable
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)]
     private static extern int GetClassName(IntPtr hWnd, StringBuilder name, int max);
+
+    [DllImport("user32.dll")]
+    private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
 
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
