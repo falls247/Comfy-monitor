@@ -10,7 +10,7 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
-    <Version>1.9.0</Version>
+    <Version>1.9.1</Version>
     <!-- リリースのビルドは -p:ReleaseVersion=1.6.1 で版を固定する（build.bat release 1.6.1）。右クリックメニューに出す -->
     <Version Condition="'$(ReleaseVersion)' != ''">$(ReleaseVersion)</Version>
     <!-- 版の後ろにコミットのハッシュ（+abc...）を足さない。ローカルのビルドは SetVersionFromGit が git のタグから決める -->

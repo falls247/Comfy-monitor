@@ -521,9 +521,9 @@ internal sealed class OverlayForm : Form
     /// </summary>
     internal static string CoolingLabel(int? thresholdC, bool waiting, TimeSpan? remindIn) =>
         thresholdC is not int c ? ""
-        : waiting ? $"  冷却待ち <{c}°C"
-        : remindIn is TimeSpan r ? $"  通知まで {Format.RemindIn(r)}"
-        : $"  通知 <{c}°C";
+        : waiting ? $"  Cooling <{c}°C"
+        : remindIn is TimeSpan r ? $"  Alert in {Format.RemindIn(r)}"
+        : $"  Alert <{c}°C";
 
     internal static Color TempColor(uint tempC, int warnC) =>
         tempC >= warnC + 5 ? Danger : tempC >= warnC ? Warn : Normal;

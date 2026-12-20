@@ -464,9 +464,9 @@ public class CoolDownReminderTests
     }
 
     [Theory]
-    [InlineData(42, false, null, "  通知 <42°C")]
-    [InlineData(42, true, null, "  冷却待ち <42°C")]
-    [InlineData(42, false, 125.2, "  通知まで 2min06sec")] // 秒は切り上げ
+    [InlineData(42, false, null, "  Alert <42°C")]
+    [InlineData(42, true, null, "  Cooling <42°C")]
+    [InlineData(42, false, 125.2, "  Alert in 2min06sec")] // 秒は切り上げ
     [InlineData(null, false, 125.0, "")]                    // 冷却の通知が OFF
     public void CoolingLabel_ShowsCountdownWhileReminding(int? thresholdC, bool waiting, double? remindSec, string expected)
     {
