@@ -1231,3 +1231,37 @@ public class MemoLayoutTests
         Assert.Equal(("abcd", 0, 4), MemoLayout.Target("abcd", 2, 0)); // 選んでいなければ全文
     }
 }
+
+public class OverlayWidthTests
+{
+    [Fact]
+    public void Settings_DefaultAndClamp()
+    {
+        // 前の版の settings.json にはキーが無い。既定（0＝30 文字）のまま
+        Assert.Equal(0, AppSettings.Parse("""{"Port": 8188}""")!.OverlayWidthChars);
+        Assert.Equal(OverlayWidth.MinChars, AppSettings.Parse("""{"OverlayWidthChars": 3}""")!.OverlayWidthChars);
+        Assert.Equal(OverlayWidth.MaxChars, AppSettings.Parse("""{"OverlayWidthChars": 999}""")!.OverlayWidthChars);
+        Assert.Equal(OverlayWidth.DefaultChars, OverlayWidth.Effective(0));
+        Assert.Equal(20, OverlayWidth.Effective(20));
+    }
+
+    [Fact]
+    public void Drag_MovesByWholeCharsWithinRange()
+    {
+        // 1 文字 8px：12px 右へ動かすと 2 文字（四捨五入）、左へ大きく動かしても下限で止まる
+        Assert.Equal(32, OverlayWidth.Drag(30, 12, 8));
+        Assert.Equal(29, OverlayWidth.Drag(30, -5, 8));
+        Assert.Equal(OverlayWidth.MinChars, OverlayWidth.Drag(30, -10_000, 8));
+        Assert.Equal(OverlayWidth.MaxChars, OverlayWidth.Drag(30, 10_000, 8));
+        Assert.Equal(30, OverlayWidth.Drag(30, 50, 0)); // 文字の幅が測れないときは動かさない
+    }
+
+    [Fact]
+    public void RightEdge_IsOnlyTheGripWidth()
+    {
+        Assert.True(OverlayWidth.IsRightEdge(194, 200, 6));
+        Assert.True(OverlayWidth.IsRightEdge(199, 200, 6));
+        Assert.False(OverlayWidth.IsRightEdge(193, 200, 6));
+        Assert.False(OverlayWidth.IsRightEdge(200, 200, 6)); // 窓の外
+    }
+}

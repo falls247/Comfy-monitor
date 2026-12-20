@@ -39,6 +39,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `Thumbnail.cs` | プレビュー用の縮小画像の生成（`Create`）と、枠に収めるサイズの計算（`Fit`） |
 | `PreviewPlaylist.cs` | スライドする画像の並びと位置。削除された画像を参照で 1 枚ずつ外せる。`StopAtLast` で一巡後に最後の画像で止める（UI 非依存） |
 | `LayeredWindow.cs` | `UpdateLayeredWindow` のラッパー。ピクセルごとのα値でオーバーレイを画面に出す |
+| `OverlayWidth.cs` | 横幅の計算。文字数で持つ（`OverlayWidthChars`、0 は既定の 30 文字）。補正（`Normalize` / `Effective`）、ドラッグの移動量から文字数（`Drag`）、右端の枠か（`IsRightEdge`）（UI 非依存） |
 | `OverlayMode.cs` | 表示モード（`DisplayMode`：選択項目表示／最小表示）。本体に出す行（`MainRows`。最小表示に時刻を足すかは `CompactRowsFor`）、最小表示中にマウスを乗せて広げるときの上端と向き（`Expand`）、モードを変えて大きさが変わったときの位置（`AnchorResize`）、ダブルクリックの判定（`IsDoubleClick`）、続けて押した回数（`ClickCounter`：ダブル・トリプルクリックの区別）（UI 非依存） |
 | `MemoForm.cs` | トリプルクリックで出すメモ欄（Issue #15）。オーバーレイに付けて上か下に出す別の窓（オーナーはオーバーレイ）。縁のドラッグで高さを変える。カット・コピー・元に戻す・全消去の操作（ボタンはオーバーレイ側に描く。`MemoButton`）。細いスクロールバー（`MemoScrollBar`）と、行の数・先頭の行を扱う入力欄（`MemoTextBox`）。内容の保存（`MemoStore`：`%APPDATA%\ComfyMonitor\memo.txt`） |
 | `MemoLogic.cs` | メモ欄の元に戻す履歴（`MemoHistory`：既定 20 件、続けた入力は 1 件にまとめる）、置く位置（`MemoLayout.Place`）、ドラッグ後の高さ（`DraggedHeight`）、オーバーレイの行に置くボタンの位置（`ButtonRects`）、行の文字がボタンにかかるか（`ButtonsNeedOwnRow`）、細いスクロールバーのつまみ（`ScrollThumb` / `FirstLineAt`）、コピー・カットの対象（`Target`）（UI 非依存） |
@@ -86,12 +87,13 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 |---|---|---|
 | テーマを変える | `AppSettings.Theme` / `GetTheme` → `TrayAppContext.SetTheme` / `ApplySettings` → `OverlayForm.SetTheme` と `MemoForm.SetTheme` | Classic・SciFi・Cyberpunk。未指定・未知の値は Classic。太字と余白の変更時はレイアウトを再計算する。バーの色は全テーマ共通。メモ欄は入力欄を作り直さず、背景と枠を本体と共有する |
 | 描画を変える | `OverlayForm.DrawRows` / `EnsurePreviewLayer` → `Render` | `Invalidate()` は効かないので、`Render()` を呼ぶ。文字は GDI+ の `DrawString` で描く（`TextRenderer` はα値を壊す） |
-| 表示項目を足す | `GpuSnapshot` / `SystemSnapshot` / `LastRunInfo` → 取得するクラス → `OverlayForm.UpdateView` に `Row` を追加（バーを出すなら `_bars.SetTarget` に 0〜1 を渡す）→ `BuildTooltip` | 行の幅は `RowChars` 文字分で固定。ツールチップは 127 文字で切り詰める（優先度の低い行は最後に置く） |
+| 表示項目を足す | `GpuSnapshot` / `SystemSnapshot` / `LastRunInfo` → 取得するクラス → `OverlayForm.UpdateView` に `Row` を追加（バーを出すなら `_bars.SetTarget` に 0〜1 を渡す）→ `BuildTooltip` | 行の幅は `_widthChars` 文字分（既定 `RowChars` の 30。右端の枠のドラッグで 12〜80）。入らない文字は `DrawRows` が「…」で省略する。ツールチップは 127 文字で切り詰める（優先度の低い行は最後に置く） |
 | 表示・非表示を選べる行を足す | `OverlayRows` にフラグ（文字の行なら `Text` にも足す）→ `OverlayRowSet.MenuItems` に項目名（メニューに自動で並ぶ）→ `AppSettings` に `ShowXxx` と `IsRowVisible` / `SetRowVisible` の分岐 → `OverlayForm.UpdateView` で `Add(OverlayRows.Xxx, new Row(...))` | 既定は true にして、更新しても行が消えないようにする（Issue #10 のディスク・通信は既定で非表示とオーナーが決めた）。`RowVisibilityTests` に対応を足す |
-| ディスク・通信量の表示を変える | `IoMonitor`（取得）→ `OverlayForm.UpdateView` の末尾（行の文字・バー）→ メニューは `TrayAppContext.RebuildIoItems` | 行の幅は 30 文字。速度は `Format.Rate`（5 文字以内）。`IoMonitorTests` を直す |
+| ディスク・通信量の表示を変える | `IoMonitor`（取得）→ `OverlayForm.UpdateView` の末尾（行の文字・バー）→ メニューは `TrayAppContext.RebuildIoItems` | 既定の行の幅（30 文字）に収める。速度は `Format.Rate`（5 文字以内）。`IoMonitorTests` を直す |
 | 最小表示の行や、マウスを乗せたときの広げ方を変える | `OverlayMode.CompactRows` / `Expand` / `AnchorResize` → `OverlayForm.SetDisplayMode` / `TrackHover` / `Collapse` / `CurrentRows` | `DisplayModeTests` を直す |
 | 更新間隔の候補を変える | `TrayAppContext.PollChoicesSec` / `SlideChoicesSec` | 候補にない値も settings.json で指定できる |
 | 時刻の書式・色を変える | `OverlayForm.ClockParts` / `ClockText` / `ClockColor` → 大きく出す行は `ClockRow` と `DrawRows`（`Big` の行）・`UpdateBigRowHeight` | 通常の行は 30 文字（`RowChars`）に収める。大きな文字（`BigFontRatio` 2 倍）は、時分秒と日付を合わせて行の幅に収める。`Clock_MapsToShowClockAndFormatsPerTheme` を直す |
+| 横幅の範囲・掴める枠を変える | `OverlayWidth`（範囲・`Drag`・`IsRightEdge`）→ `OverlayForm.GripWidth` / `PressRightEdge` / `EndResize` / `DrawResizeGrip` | `OverlayWidthTests` を直す。幅は文字数で保存する（拡大率・DPI が変わっても同じ見た目の幅に） |
 | ETA の推定方法を変える（例：直近 N 件の平均にする） | `EtaEstimator.Update` | `EtaEstimatorTests` を直す |
 | バーの追従速度を変える | `BarAnimator.TimeConstantFor` | `BarAnimatorTests` を直す |
 | プレビューの対象画像を変える | `HistoryParser.ParseImages` | `PreviewTests` を直す |
@@ -137,11 +139,13 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `MemoHistoryTests` | 1 秒以内に続けた入力は 1 件にまとめる。カット・全消去は入力とまとめない。20 件を超えたら古いものから捨てる |
 | `MemoLayoutTests` | 高さは倍率 1 の値で持ち、拡大率を掛けて出す。画面の下半分なら上、上半分なら下に、オーバーレイと同じ幅で置く。入らなければ広いほうに縮める。ドラッグはオーバーレイから遠い縁。コピー・カットは選択範囲、無ければ全文。ボタンは行の右端から左へ並べる。行の文字がボタンにかかるときだけボタン用の行を足す。全消去の確認は既定で出す。つまみは見えている行の割合で、全部見えていれば出さない |
 | 時刻（`SystemMonitorTests` の `Clock_MapsToShowClockAndFormatsPerTheme`、`DisplayModeTests` の `MainRows_CompactCanIncludeClock`） | `ShowClock` と時刻の行の対応。`ClockLarge`・`ClockInCompact` は既定でオフ。テーマごとの書式（標準 `2026/01/02 03:04:05`、SF `2026-01-02T03:04:05`、サイバーパンク `2026.01.02 // 03:04:05`）がロケールに左右されず 30 文字に収まる。最小表示に時刻を足せる |
+| `OverlayWidthTests` | 幅のキーが無ければ既定（0）、12〜80 に補正。ドラッグは 1 文字単位（四捨五入）で範囲に止まり、文字の幅が測れないときは動かさない。右端の枠は掴める幅の中だけ |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
 
 `dotnet test tests/ComfyMonitor.Tests` で実行する。
 
 ## 8. 落とし穴
+- 右端の枠の操作（`PressRightEdge`）は、窓の移動（`WM_NCLBUTTONDOWN` の `HTCAPTION`）より前に判定し、`ClickCounter` に数えない（数えると枠のダブルクリックで表示モードまで切り替わる）。枠のダブルクリックは自前の `_edgeLastMs` で判定する。掴んでいる間（`_resizing`）は `TrackHover` で広げも戻しもしない（カーソルが窓の外に出ても、最小表示の広げた表示を縮めない）。広げている間に幅を変えても縮めない（縮めると枠がカーソルの下から逃げる）。プレビューは幅と同じ一辺の正方形なので、幅を広げるとプレビューも大きくなる。
 - 行の高さは全行同じではない（時刻を大きく出すと `Big` の行ができる）。窓の高さ・プレビューの位置・メモ欄のボタンの位置は、行の数（`rows.Length`）ではなく `RowsHeight` / `RowTop`（ピクセル）で数える。`Big` の行の高さはフォントの行の高さではなく字形の実寸で決める（フォントの高さだと数字の上に余白が出る）。`Big` の行にはメモ欄のボタンを重ねず、ボタン用の行を足す。
 - 最小表示の時刻は `ClockInCompact` だけで決まり、「表示する項目」の時刻のチェック（`ShowClock`）とは関係しない（最小表示は固定の行を出すモードなので）。
 - `queue_remaining` には**実行中の 1 件も含まれる**。
