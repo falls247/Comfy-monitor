@@ -355,6 +355,13 @@ internal sealed class OverlayForm : Form
         }
 
         _built = [.. rows];
+        string diagSig = string.Join(",", rows.Select(r => r.BarKey ?? r.Kind.ToString()));
+        if (diagSig != _diagRows)
+        {
+            AppLog.Write($"diag rows: {rows.Count} [{diagSig}]");
+            _diagRows = diagSig;
+        }
+
         RefreshRowSets();
         ApplyLayout();
         if (_bars.IsAnimating && !_animTimer.Enabled)
@@ -743,6 +750,9 @@ internal sealed class OverlayForm : Form
     }
 
     /// <summary>全体を 32bit ARGB のビットマップに描き、UpdateLayeredWindow で画面に出す。</summary>
+    private string _diagRows = "";
+    private string _diagFrame = "";
+
     private void Render()
     {
         if (!IsHandleCreated || !Visible || IsDisposed || ClientSize.Width <= 0 || ClientSize.Height <= 0)
@@ -751,6 +761,14 @@ internal sealed class OverlayForm : Form
         }
 
         using var frame = RenderFrame();
+        string diagFrame = $"rows={CurrentRows.Length} expanded={_expanded} client={ClientSize.Width}x{ClientSize.Height} " +
+            $"need={SizeFor(CurrentRows.Length, CurrentPreview).Height} at={Left},{Top}";
+        if (diagFrame != _diagFrame)
+        {
+            AppLog.Write($"diag frame: {diagFrame}");
+            _diagFrame = diagFrame;
+        }
+
         LayeredWindow.Update(this, frame);
     }
 

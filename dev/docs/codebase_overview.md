@@ -199,6 +199,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - GPU の値を突き合わせる：`nvidia-smi --query-gpu=utilization.gpu,memory.used,temperature.gpu --format=csv`
 - 設定：`%APPDATA%\ComfyMonitor\settings.json`（トレイメニューから開ける。保存するとすぐに反映される。`monitor.log` に `settings reloaded` と記録される）
 - 自動起動：`reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ComfyMonitor`
+- 行が一瞬消える・窓の大きさが変わる：`monitor.log` の `diag rows:`（`UpdateView` で行の並びが変わった）と `diag frame:`（`Render` で行数・`ClientSize`・必要な高さ・位置・広げているかが変わった）を時刻で追う。rows が変われば値の側、frame だけならレイアウトの側、どちらも無ければアプリの外。原因が分かるまでの一時的な記録で、特定したら外す。
 
 ## 10. 更新ルール
 ファイルやクラスの追加・削除・改名、処理の流れやスレッド規約・永続化の変更、改修レシピの手順、テストの追加をしたら、同じコミットでこの文書も直す。実装と食い違っていたら実装を正しいものとする。
