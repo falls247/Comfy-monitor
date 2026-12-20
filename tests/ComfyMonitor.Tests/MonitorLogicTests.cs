@@ -103,7 +103,7 @@ public class OverlayColorTests
     [Theory]
     [InlineData(379, 219, 1.4)]
     [InlineData(276, 120, 1.0)]
-    public void SciFiTicks_MatchOnBothSides(int width, int height, double scale)
+    public void SciFiAccents_MatchOnBothSides(int width, int height, double scale)
     {
         int pad = OverlayForm.ThemePadding(scale);
         using var frame = new Bitmap(width, height);

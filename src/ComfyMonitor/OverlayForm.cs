@@ -926,20 +926,50 @@ internal sealed class OverlayForm : Form
         }
         else
         {
-            int tickWidth = Math.Max(2, (int)Math.Round(p * .16f));
-            int tickHeight = (int)Math.Round(p / 2);
-            int left = (int)Math.Round((p - tickWidth) / 2);
-            using var tick = new SolidBrush(rim.Color);
-            g.SmoothingMode = SmoothingMode.None;
-            for (int t = (int)Math.Round(p * 1.5f); t < h - 2*p; t += (int)Math.Round(1.5f*p))
-            {
-                g.FillRectangle(tick, left, t, tickWidth, tickHeight);
-                g.FillRectangle(tick, size.Width - left - tickWidth, t, tickWidth, tickHeight);
-            }
-            g.SmoothingMode = SmoothingMode.AntiAlias;
+            DrawSciFiInner(g, w, h, p, Math.Min(pad, Math.Min(w, h) / 3), alpha, rim.Color);
         }
         g.DrawPath(rim, path);
         g.Restore(state);
+    }
+
+    /// <summary>SF 枠の内側：外枠に沿う細い二重線、四隅のブラケット、各辺の中央の太線。</summary>
+    private static void DrawSciFiInner(Graphics g, float w, float h, float p, int c, byte alpha, Color rim)
+    {
+        float i = p * .42f;
+        float k = i * (MathF.Sqrt(2) - 1); // 斜めの辺を i だけ内側へずらしたときの角のずれ
+        float a = c + k;
+        PointF[] inner = [new(a, i), new(w-a, i), new(w-i, a), new(w-i, h-a),
+            new(w-a, h-i), new(a, h-i), new(i, h-a), new(i, a)];
+        using (var line = new Pen(Color.FromArgb(alpha * 2 / 5, rim), Math.Max(1, p * .06f)))
+        {
+            g.DrawPolygon(line, inner);
+        }
+
+        // 四隅のブラケット（斜めの辺と、その両側を少しだけ太く）
+        float len = Math.Min(p * 1.6f, Math.Min(w, h) * .18f);
+        using (var bracket = new Pen(Color.FromArgb(alpha, rim), Math.Max(1.5f, p * .12f)) { LineJoin = LineJoin.Miter })
+        {
+            g.DrawLines(bracket, new PointF[] { new(i, a+len), new(i, a), new(a, i), new(a+len, i) });
+            g.DrawLines(bracket, new PointF[] { new(w-a-len, i), new(w-a, i), new(w-i, a), new(w-i, a+len) });
+            g.DrawLines(bracket, new PointF[] { new(w-i, h-a-len), new(w-i, h-a), new(w-a, h-i), new(w-a-len, h-i) });
+            g.DrawLines(bracket, new PointF[] { new(a+len, h-i), new(a, h-i), new(i, h-a), new(i, h-a-len) });
+        }
+
+        // 各辺の中央の太線。左右は鏡写しで同じ画素になるよう整数で塗る
+        int bar = Math.Max(2, (int)Math.Round(p * .16f));
+        int left = (int)Math.Round(i - bar / 2f);
+        int sideLen = (int)Math.Round(Math.Min(p * 2.5f, h * .3f));
+        int sideTop = ((int)h + 1 - sideLen) / 2;
+        int topLen = (int)Math.Round(Math.Min(p * 5, w * .2f));
+        int topLeft = ((int)w + 1 - topLen) / 2;
+        using var fill = new SolidBrush(Color.FromArgb(alpha, rim));
+        var mode = g.SmoothingMode;
+        g.SmoothingMode = SmoothingMode.None;
+        g.FillRectangle(fill, left, sideTop, bar, sideLen);
+        g.FillRectangle(fill, (int)w + 1 - left - bar, sideTop, bar, sideLen);
+        g.FillRectangle(fill, topLeft, left, topLen, bar);
+        g.FillRectangle(fill, topLeft, (int)h + 1 - left - bar, topLen, bar);
+        g.SmoothingMode = mode;
     }
 
     private static void DrawCyberCorner(Graphics g, float w, float h, float p, byte alpha, Color light)
