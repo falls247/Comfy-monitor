@@ -635,9 +635,9 @@ public class SinceFinishedTests
     {
         var ended = new DateTimeOffset(2026, 12, 16, 21, 45, 12, TimeSpan.FromHours(9));
 
-        Assert.Equal($"完了 +2:35 ({ended.ToLocalTime():HH:mm:ss})", Format.SinceFinished(ended, ended.AddSeconds(155.9)));
-        Assert.StartsWith("完了 +1:02:03 ", Format.SinceFinished(ended, ended.AddSeconds(3723)));
-        Assert.StartsWith("完了 +0:00 ", Format.SinceFinished(ended, ended.AddSeconds(-5))); // 時計のずれでもマイナスにしない
+        Assert.Equal($"Done +2:35 ({ended.ToLocalTime():HH:mm:ss})", Format.SinceFinished(ended, ended.AddSeconds(155.9)));
+        Assert.StartsWith("Done +1:02:03 ", Format.SinceFinished(ended, ended.AddSeconds(3723)));
+        Assert.StartsWith("Done +0:00 ", Format.SinceFinished(ended, ended.AddSeconds(-5))); // 時計のずれでもマイナスにしない
     }
 }
 

@@ -93,7 +93,7 @@ internal sealed class OverlayForm : Form
     private Func<ImageRef, Task<bool?>>? _imageExists;
     private bool _checkingSlide;
     private bool _previewEnabled;
-    private string _previewMessage = "画像なし";
+    private string _previewMessage = "No image";
 
     // プレビュー枠の描画結果のキャッシュ。バーのアニメーション中に、毎フレーム画像を縮小描画しないようにする
     private Bitmap? _previewLayer;
@@ -242,7 +242,7 @@ internal sealed class OverlayForm : Form
         {
             Add(OverlayRows.Queue, queue is int q
                 ? new Row($"ComfyUI  Queue: {q}", q > 0 ? Color.LightSkyBlue : Normal, null, default)
-                : new Row("ComfyUI: 未接続", Dim, null, default));
+                : new Row("ComfyUI: Offline", Dim, null, default));
         }
 
         if (build.HasFlag(OverlayRows.Last))
@@ -425,7 +425,7 @@ internal sealed class OverlayForm : Form
         _previewEnabled = enabled;
         if (!enabled)
         {
-            SetPreviewImages([], "画像なし", null);
+            SetPreviewImages([], "No image", null);
         }
 
         ApplyLayout();
@@ -499,7 +499,7 @@ internal sealed class OverlayForm : Form
             if (_playlist.Count == 0)
             {
                 _slideTimer.Stop();
-                _previewMessage = "画像は削除された";
+                _previewMessage = "Image deleted";
                 changed = true;
             }
         }

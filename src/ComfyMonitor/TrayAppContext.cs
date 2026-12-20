@@ -250,7 +250,7 @@ internal sealed class TrayAppContext : ApplicationContext
                 {
                     // 履歴が消された
                     _previewPromptId = null;
-                    _overlay.SetPreviewImages([], "画像なし", null);
+                    _overlay.SetPreviewImages([], "No image", null);
                 }
             }
 
@@ -330,7 +330,7 @@ internal sealed class TrayAppContext : ApplicationContext
         {
             if (run.Images.Count > 0)
             {
-                _overlay.SetPreviewMessage("読み込み中…");
+                _overlay.SetPreviewMessage("Loading…");
             }
 
             foreach (var img in run.Images.Take(_settings.PreviewMaxImages))
@@ -349,7 +349,7 @@ internal sealed class TrayAppContext : ApplicationContext
                 return;
             }
 
-            string empty = run.Images.Count == 0 ? "画像なし" : "画像は削除されたか取得できない";
+            string empty = run.Images.Count == 0 ? "No image" : "Image unavailable";
             _overlay.SetPreviewImages(loaded, empty, img => _comfy.ImageExistsAsync(img, _shutdown.Token));
         }
         catch (Exception ex)
@@ -825,7 +825,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private static string BuildTooltip(int? queue, LastRunInfo? last, EtaInfo? eta, GpuSnapshot? gpu,
         SystemSnapshot sys, bool showCpu, bool showMem)
     {
-        string q = queue is int n ? $"Queue {n}" : "ComfyUI 未接続";
+        string q = queue is int n ? $"Queue {n}" : "ComfyUI: Offline";
         if (eta is not null)
         {
             q += $"  ETA {Format.Eta(eta)}";

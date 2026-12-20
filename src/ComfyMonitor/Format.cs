@@ -39,11 +39,11 @@ internal static class Format
     }
 
     /// <summary>
-    /// キューが空のときの ETA 欄。例：完了 +2:35 (21:45:12)。終了時刻はローカル時刻。
+    /// キューが空のときの ETA 欄。例：Done +2:35 (21:45:12)。終了時刻はローカル時刻。
     /// ComfyUI が別の PC で時計がずれていても、マイナスにはしない。
     /// </summary>
     public static string SinceFinished(DateTimeOffset endedAt, DateTimeOffset now) =>
-        $"完了 +{Elapsed(now - endedAt)} ({endedAt.ToLocalTime():HH:mm:ss})";
+        $"Done +{Elapsed(now - endedAt)} ({endedAt.ToLocalTime():HH:mm:ss})";
 
     public static string Gb(ulong bytes) => (bytes / 1024.0 / 1024 / 1024).ToString("0.0");
 
