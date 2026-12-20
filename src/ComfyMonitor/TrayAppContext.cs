@@ -107,6 +107,19 @@ internal sealed class TrayAppContext : ApplicationContext
         menu.Items.Add(_overlayItem);
         menu.Items.Add(_memoItem);
         menu.Items.Add(modeMenu);
+        var themes = new ToolStripMenuItem("オーバーレイのテーマ");
+        foreach (var (theme, label) in new[]
+                 {
+                     (OverlayTheme.Classic, "標準"),
+                     (OverlayTheme.SciFi, "SF モニター"),
+                     (OverlayTheme.Cyberpunk, "サイバーパンク"),
+                 })
+        {
+            var choice = new ToolStripMenuItem(label, null, (_, _) => SetTheme(theme));
+            themes.DropDownOpening += (_, _) => choice.Checked = _settings.GetTheme() == theme;
+            themes.DropDownItems.Add(choice);
+        }
+        menu.Items.Add(themes);
         menu.Items.Add(rowsMenu);
         menu.Items.Add("ComfyUI を開く", null, (_, _) => OpenUrl(_settings.BaseUrl));
         menu.Items.Add(new ToolStripSeparator());
@@ -182,6 +195,7 @@ internal sealed class TrayAppContext : ApplicationContext
         _overlay.DisplayModeToggleRequested += (_, _) => SetDisplayMode(OverlayMode.Toggle(_settings.GetMode()));
         _overlay.MemoToggleRequested += (_, _) => ToggleMemo();
         _memo = new MemoForm(_overlay, settings.MemoHeight, settings.OverlayOpacity, settings.OverlayScale) { ConfirmClear = settings.ConfirmMemoClear };
+        _memo.SetTheme(settings.GetTheme());
         _memo.HeightCommitted += (_, h) =>
         {
             _settings.MemoHeight = h;
@@ -594,6 +608,15 @@ internal sealed class TrayAppContext : ApplicationContext
         }
     }
 
+    private void SetTheme(OverlayTheme theme)
+    {
+        if (_settings.GetTheme() == theme) return;
+        _settings.Theme = theme.ToString();
+        _overlay.SetTheme(theme);
+        _memo.SetTheme(theme);
+        _settings.Save();
+    }
+
     private void SetDisplayMode(DisplayMode mode)
     {
         if (_settings.GetMode() != mode)
@@ -708,6 +731,8 @@ internal sealed class TrayAppContext : ApplicationContext
     {
         var old = _settings.Clone();
         _settings.CopyFrom(next);
+        _overlay.SetTheme(_settings.GetTheme());
+        _memo.SetTheme(_settings.GetTheme());
 
         _timer.Interval = _settings.PollIntervalMs;
         _overlay.SetPollInterval(_settings.PollIntervalMs);

@@ -22,6 +22,15 @@ internal sealed class OverlayForm : Form
     private static readonly Color Danger = Color.OrangeRed;
     private static readonly Color Background = Color.FromArgb(24, 24, 28);
     private static readonly Color BarTrack = Color.FromArgb(40, 40, 46);
+    private static readonly Color MemoryWarning = Color.FromArgb(150, 90, 20);
+    private OverlayTheme _theme;
+
+    public void SetTheme(OverlayTheme theme)
+    {
+        if (_theme == theme) return;
+        _theme = theme;
+        ApplyScale(_scale, raiseEvent: false, refresh: true);
+    }
 
     private const float BaseFontSize = 10f;
     private const int RowChars = 30; // 等幅フォントで幅を固定し、値の変化で窓が伸び縮みしないようにする
@@ -130,6 +139,7 @@ internal sealed class OverlayForm : Form
         ContextMenuStrip = menu;
 
         _opacity = ClampOpacity(settings.OverlayOpacity);
+        _theme = settings.GetTheme();
         _scale = ClampScale(settings.OverlayScale);
         _tempBarMinC = settings.TempBarMinC;
         _tempBarMaxC = settings.TempBarMaxC;
@@ -279,7 +289,7 @@ internal sealed class OverlayForm : Form
                     $"MEM  : {Format.Gb(sys.MemUsed)} / {Format.Gb(sys.MemTotal)} GB ({sys.MemPercent:0}%)",
                     sys.MemPercent >= 90 ? Warn : Normal,
                     "mem",
-                    sys.MemPercent >= 90 ? Color.FromArgb(150, 90, 20) : MemBarColor)
+                    sys.MemPercent >= 90 ? MemoryWarning : MemBarColor)
                 : new Row("MEM  : N/A", Dim, null, default));
         }
 
@@ -304,7 +314,7 @@ internal sealed class OverlayForm : Form
                     $"VRAM : {Format.Gb(gv.MemUsed)} / {Format.Gb(gv.MemTotal)} GB ({gv.MemPercent:0}%)",
                     gv.MemPercent >= 95 ? Warn : Normal,
                     "vram",
-                    gv.MemPercent >= 95 ? Color.FromArgb(150, 90, 20) : Color.FromArgb(90, 60, 150))
+                    gv.MemPercent >= 95 ? MemoryWarning : Color.FromArgb(90, 60, 150))
                 : new Row("VRAM : N/A", Dim, null, default));
         }
 
@@ -564,9 +574,11 @@ internal sealed class OverlayForm : Form
 
     // ---- 描画とレイアウト ----
 
-    private static Font MakeFont(double scale) => new("Consolas", (float)(BaseFontSize * scale));
+    private Font MakeFont(double scale) => new("Consolas", (float)(BaseFontSize * scale),
+        _theme == OverlayTheme.Classic ? FontStyle.Regular : FontStyle.Bold);
 
-    private int Pad => (int)Math.Round(6 * _scale);
+    internal static int ThemePadding(double scale) => (int)Math.Round(14 * scale);
+    private int Pad => _theme == OverlayTheme.Classic ? (int)Math.Round(6 * _scale) : ThemePadding(_scale);
 
     private int Gap => Math.Max(1, (int)Math.Round(2 * _scale));
 
@@ -774,12 +786,16 @@ internal sealed class OverlayForm : Form
         // 塗りは SourceCopy にする。半透明の上に半透明を重ねると、α値が足し合わされて濃くなるため
         g.CompositingMode = CompositingMode.SourceCopy;
         byte alpha = RowAlpha;
-        g.Clear(Color.FromArgb(alpha, Background));
+        bool cyber = _theme == OverlayTheme.Cyberpunk;
+        bool styled = _theme != OverlayTheme.Classic;
+        Color background = ThemeBackground(_theme);
+        g.Clear(styled ? Color.Transparent : Color.FromArgb(alpha, background));
         int pad = Pad;
         int rowH = RowHeight;
         int barW = size.Width - pad * 2;
         int gap = Gap;
 
+        if (styled) DrawFrame(g, size, alpha, cyber, pad);
         using var track = new SolidBrush(Color.FromArgb(alpha, BarTrack));
         for (int i = 0; i < rows.Length; i++)
         {
@@ -787,8 +803,13 @@ internal sealed class OverlayForm : Form
             var rect = new Rectangle(pad, offsetY + pad + i * rowH, barW, rowH - gap);
             if (row.BarKey is string key)
             {
-                g.FillRectangle(track, rect);
                 double f = _bars.Get(key);
+                if (styled)
+                {
+                    DrawThemeBar(g, rect, row, f, alpha, cyber);
+                    continue;
+                }
+                g.FillRectangle(track, rect);
                 float w = (float)(barW * f);
                 if (w > 0.01f)
                 {
@@ -810,9 +831,135 @@ internal sealed class OverlayForm : Form
         {
             var row = rows[i];
             var rect = new RectangleF(pad + gap * 2, offsetY + pad + i * rowH, barW - gap * 2, rowH - gap);
-            using var brush = new SolidBrush(row.TextColor);
+            Color ink = row.TextColor;
+            if (styled && (ink == Normal || ink == Color.LightSkyBlue))
+                ink = row.GradientBar ? Color.Gold : Color.White;
+            using var brush = new SolidBrush(ink);
             g.DrawString(row.Text, _font, brush, rect, sf);
         }
+    }
+
+    private static void DrawThemeBar(Graphics g, Rectangle r, Row row, double fraction, byte alpha, bool cyber)
+    {
+        Color fill = row.GradientBar ? HeatColor(fraction) : row.BarColor;
+        using var track = new SolidBrush(Color.FromArgb(alpha, fill.R / 4 + 7, fill.G / 4 + 8, fill.B / 4 + 16));
+        using var bar = new SolidBrush(Color.FromArgb(alpha, fill));
+        if (!cyber)
+        {
+            g.FillRectangle(track, r);
+            g.FillRectangle(bar, r.Left, r.Top, (float)(r.Width * fraction), r.Height);
+            return;
+        }
+
+        var state = g.Save();
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using var path = new GraphicsPath();
+        path.AddPolygon(new Point[] { r.Location, new(r.Right - 1, r.Top),
+            new(r.Right - 1 - r.Height / 2, r.Bottom - 1), new(r.Left, r.Bottom - 1) });
+        g.FillPath(track, path);
+        g.SetClip(new RectangleF(r.Left, r.Top, (float)(r.Width * fraction), r.Height), CombineMode.Intersect);
+        g.FillPath(bar, path);
+        g.Restore(state);
+        using var edge = new Pen(Color.FromArgb(alpha, ControlPaint.Light(fill, .5f)));
+        var border = g.Save();
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.DrawPath(edge, path);
+        g.Restore(border);
+    }
+
+    internal static Color ThemeBackground(OverlayTheme theme) => theme switch
+    {
+        OverlayTheme.SciFi => Color.FromArgb(3, 17, 30),
+        OverlayTheme.Cyberpunk => Color.FromArgb(20, 7, 27),
+        _ => Background,
+    };
+
+    internal static GraphicsPath FramePath(Size size, int pad)
+    {
+        int w = size.Width - 1, h = size.Height - 1;
+        int c = Math.Min(pad, Math.Min(w, h) / 3);
+        var path = new GraphicsPath();
+        path.AddPolygon(new Point[] { new(c, 0), new(w-c, 0), new(w, c), new(w, h-c),
+            new(w-c, h), new(c, h), new(0, h-c), new(0, c) });
+        return path;
+    }
+
+    internal static void DrawFrame(Graphics g, Size size, byte alpha, bool cyber, int pad)
+    {
+        if (size.Width < 16 || size.Height < 12) return;
+        var state = g.Save();
+        using var path = FramePath(size, pad);
+
+        g.SetClip(path, CombineMode.Intersect);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        int w = size.Width - 1, h = size.Height - 1;
+        float p = Math.Min(pad, Math.Min(w / 12f, h / 3f));
+        using var back = new SolidBrush(Color.FromArgb(alpha, ThemeBackground(cyber ? OverlayTheme.Cyberpunk : OverlayTheme.SciFi)));
+        g.FillRectangle(back, 0, 0, size.Width, size.Height);
+        using var rim = new Pen(Color.FromArgb(alpha, cyber ? Color.FromArgb(174, 87, 164) : Color.Turquoise), Math.Max(2, p * .16f));
+        if (cyber)
+        {
+            DrawCyberCorner(g, w, h, p, alpha, Color.FromArgb(255, 12, 192));
+            var rotation = g.Save();
+            g.TranslateTransform(w, h);
+            g.RotateTransform(180);
+            DrawCyberCorner(g, w, h, p, alpha, Color.Cyan);
+            g.Restore(rotation);
+        }
+        else
+        {
+            int tickWidth = Math.Max(2, (int)Math.Round(p * .16f));
+            int tickHeight = (int)Math.Round(p / 2);
+            int left = (int)Math.Round((p - tickWidth) / 2);
+            using var tick = new SolidBrush(rim.Color);
+            g.SmoothingMode = SmoothingMode.None;
+            for (int t = (int)Math.Round(p * 1.5f); t < h - 2*p; t += (int)Math.Round(1.5f*p))
+            {
+                g.FillRectangle(tick, left, t, tickWidth, tickHeight);
+                g.FillRectangle(tick, size.Width - left - tickWidth, t, tickWidth, tickHeight);
+            }
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+        }
+        g.DrawPath(rim, path);
+        g.Restore(state);
+    }
+
+    private static void DrawCyberCorner(Graphics g, float w, float h, float p, byte alpha, Color light)
+    {
+        float d = p * .38f;
+        float end = Math.Min(3*p, h * .38f);
+        using var metal = new LinearGradientBrush(new PointF(0, 0), new PointF(0, p),
+            Color.FromArgb(alpha, 70, 40, 76), Color.FromArgb(alpha, 26, 16, 35));
+        using var seam = new Pen(Color.FromArgb(alpha, 131, 72, 135), Math.Max(1, p * .06f));
+        PointF[] plate = [new(w-5*p, 0), new(w-p, 0), new(w, p), new(w, end-d),
+            new(w-d, end), new(w-d, p), new(w-p, p), new(w-6*p, p)];
+        g.FillPolygon(metal, plate);
+        g.DrawPolygon(seam, plate);
+        using var yellow = new SolidBrush(Color.FromArgb(alpha, Color.Gold));
+        for (int i = 0; i < 3; i++)
+        {
+            float x = w - (1.85f + .93f*i)*p;
+            g.FillPolygon(yellow, new PointF[] { new(x, .16f*p), new(x+.52f*p, .16f*p),
+                new(x-.08f*p, .84f*p), new(x-.60f*p, .84f*p) });
+        }
+
+
+        PointF[] rail = [new(4.4f*p, d), new(p+d/2, d), new(d, p+d/2), new(d, end)];
+        float a = h*.55f, b = h - end;
+        PointF[] cap = [new(3.6f*p, 0), new(4.4f*p, 0), new(5.2f*p, .8f*p),
+            new(4.4f*p, .8f*p)];
+        g.FillPolygon(metal, cap);
+        g.DrawPolygon(seam, cap);
+        for (int i = 4; i >= 1; i--)
+        {
+            using var pen = new Pen(Color.FromArgb(alpha, light.R/i, light.G/i, light.B/i),
+                Math.Max(1.25f, p * .16f * i)) { LineJoin = LineJoin.Miter };
+            g.DrawLines(pen, rail);
+            g.DrawLine(pen, d, a, d, b);
+        }
+        PointF[] panel = [new(0, end-d), new(d, end), new(d, a), new(0, a+d)];
+        g.FillPolygon(metal, panel);
+        g.DrawPolygon(seam, panel);
     }
 
     // ---- メモ欄のボタン ----
@@ -909,7 +1056,8 @@ internal sealed class OverlayForm : Form
             var b = _memoButtons[i];
             // 下地は行と同じ透過度で塗る（バーの上に重なっても記号が読めるように）。重ね塗りで濃くならないよう SourceCopy
             g.CompositingMode = CompositingMode.SourceCopy;
-            using (var back = new SolidBrush(Color.FromArgb(RowAlpha, i == _hotButton && b.Enabled ? ButtonHot : ButtonBack)))
+            using (var back = new SolidBrush(Color.FromArgb(RowAlpha, _theme == OverlayTheme.Classic ? (i == _hotButton && b.Enabled ? ButtonHot : ButtonBack)
+                : i == _hotButton && b.Enabled ? Color.Teal : _theme == OverlayTheme.Cyberpunk ? Color.FromArgb(110, 12, 83) : Color.FromArgb(12, 62, 79))))
             {
                 g.FillRectangle(back, rects[i]);
             }
@@ -1026,9 +1174,9 @@ internal sealed class OverlayForm : Form
         ApplyScale(NextScale(_scale, e.Delta), raiseEvent: true);
     }
 
-    private void ApplyScale(double next, bool raiseEvent)
+    private void ApplyScale(double next, bool raiseEvent, bool refresh = false)
     {
-        if (next == _scale)
+        if (!refresh && next == _scale)
         {
             return;
         }
