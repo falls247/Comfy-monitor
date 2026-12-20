@@ -74,6 +74,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 ## 5. スレッド規約
 - 処理はすべて UI スレッドで動く（`System.Windows.Forms.Timer` と、await 後に UI のコンテキストへ戻る仕組み）。`ComfyClient` の中だけが `ConfigureAwait(false)` で、呼び出し側は UI のコンテキストに戻る。
 - `_polling` フラグで、前の取得が終わる前に次が始まらないようにしている。HTTP のタイムアウトは 5 秒。
+- `_polling` 中に来たティックは捨てずに `RefreshLocalView` を呼び、GPU・CPU・メモリ・I/O だけ読み直して、ComfyUI の値は `_shownComfy`（最後の結果）のまま表示する。`QueueTracker` などの追跡・通知は進めない（問い合わせが返ったときだけ）。ComfyUI が `127.0.0.1` で待ち受けていないと接続拒否まで約 2 秒かかり、以前は表示の更新がその間止まって、更新間隔を 0.25 秒にしても約 2 秒ごとにしか動かなかった。
 - NVML の呼び出しは同期だが一瞬で終わるので、UI スレッドで呼んでよい。`SystemMonitor` も同じ。
 - `TopmostKeeper` の WinEvent（`WINEVENT_OUTOFCONTEXT`）のコールバックは、フックを登録した UI スレッドのメッセージループで届く。コールバックのデリゲートはフィールドに持って、GC に回収させない。
 - 画像のデコードと縮小だけは `Task.Run` で行う。`_previewLoading` で同時に 1 本しか走らせない。終了時は `_shutdown` でキャンセルする。読み込みが終わった時点で OFF・終了・履歴削除になっていたら、結果は捨てる。
