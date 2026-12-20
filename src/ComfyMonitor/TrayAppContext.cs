@@ -26,6 +26,7 @@ internal sealed class TrayAppContext : ApplicationContext
     private readonly OverlayForm _overlay;
     private readonly MemoForm _memo;
     private readonly ToolStripMenuItem _memoItem;
+    private readonly ToolStripMenuItem _clockLargeItem;
     private readonly ToolStripMenuItem _memoConfirmItem;
     private readonly ToolStripMenuItem _overlayItem;
     private readonly ToolStripMenuItem _startupItem;
@@ -71,6 +72,19 @@ internal sealed class TrayAppContext : ApplicationContext
             rowsMenu.DropDownItems.Add(item);
         }
 
+        // 時刻の行のすぐ下に、大きく出すかの切り替えを置く
+        var clockLargeItem = new ToolStripMenuItem("　時刻を大きく表示（2 倍の文字）", null, (_, _) => ToggleClockLarge())
+        {
+            ToolTipText = "時分秒を 2 倍の大きさの文字で出す（日付は右に小さく出す）",
+        };
+        rowsMenu.DropDownItems.Insert(rowsMenu.DropDownItems.IndexOf(_rowItems[OverlayRows.Clock]) + 1, clockLargeItem);
+        rowsMenu.DropDownOpening += (_, _) =>
+        {
+            clockLargeItem.Checked = _settings.ClockLarge;
+            clockLargeItem.Enabled = _settings.ShowClock || _settings.ClockInCompact;
+        };
+        _clockLargeItem = clockLargeItem;
+
         UpdateRowItems();
         rowsMenu.DropDownOpening += (_, _) => RebuildIoItems(rowsMenu);
         // 項目を選んでもメニューを閉じない（続けて切り替えられるように）
@@ -96,6 +110,14 @@ internal sealed class TrayAppContext : ApplicationContext
             _modeItems[mode] = item;
             modeMenu.DropDownItems.Add(item);
         }
+
+        var clockInCompactItem = new ToolStripMenuItem("最小表示に時刻を含める", null, (_, _) => ToggleClockInCompact())
+        {
+            ToolTipText = "最小表示（CPU・MEM）の上に時刻の行を足す",
+        };
+        modeMenu.DropDownItems.Add(new ToolStripSeparator());
+        modeMenu.DropDownItems.Add(clockInCompactItem);
+        modeMenu.DropDownOpening += (_, _) => clockInCompactItem.Checked = _settings.ClockInCompact;
 
         UpdateModeItems();
 
@@ -554,6 +576,21 @@ internal sealed class TrayAppContext : ApplicationContext
         _overlay.SetSlideInterval(sec);
     }
 
+    private void ToggleClockLarge()
+    {
+        _settings.ClockLarge = !_settings.ClockLarge;
+        _settings.Save();
+        _clockLargeItem.Checked = _settings.ClockLarge;
+        _overlay.SetClockLarge(_settings.ClockLarge);
+    }
+
+    private void ToggleClockInCompact()
+    {
+        _settings.ClockInCompact = !_settings.ClockInCompact;
+        _settings.Save();
+        _overlay.SetClockInCompact(_settings.ClockInCompact);
+    }
+
     private void ToggleSlideStopAtLast()
     {
         _settings.PreviewStopAtLast = !_settings.PreviewStopAtLast;
@@ -778,6 +815,8 @@ internal sealed class TrayAppContext : ApplicationContext
         _overlay.SetPollInterval(_settings.PollIntervalMs);
         _overlay.SetSlideInterval(_settings.PreviewIntervalSec);
         _overlay.SetSlideStopAtLast(_settings.PreviewStopAtLast);
+        _overlay.SetClockLarge(_settings.ClockLarge);
+        _overlay.SetClockInCompact(_settings.ClockInCompact);
         _overlay.SetOpacity(_settings.OverlayOpacity);
         _overlay.SetScale(_settings.OverlayScale);
         _overlay.SetTempBarRange(_settings.TempBarMinC, _settings.TempBarMaxC);

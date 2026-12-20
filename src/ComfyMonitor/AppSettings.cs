@@ -39,6 +39,9 @@ internal sealed class AppSettings
     public string SoundCoolDownRemind { get; set; } = "";
     public int CoolDownRemindMin { get; set; } = 0; // 冷却完了の通知から、キューが空のままこの分数が過ぎたらもう一度通知する。0 は再通知しない
     // オーバーレイに出す行（メニューの「表示する項目」）。全部 false にすると ComfyUI の行だけ出す
+    public bool ShowClock { get; set; } = true; // Windows の時刻（年月日時分秒）。書式はテーマに合わせる
+    public bool ClockLarge { get; set; } = false; // 時分秒を 2 倍の大きさの文字で出す（日付は右に小さく）
+    public bool ClockInCompact { get; set; } = false; // 最小表示（CPU・MEM）にも時刻の行を出す
     public bool ShowQueue { get; set; } = true;
     public bool ShowLast { get; set; } = true;
     public bool ShowEta { get; set; } = true;
@@ -160,6 +163,7 @@ internal sealed class AppSettings
 
     public bool IsRowVisible(OverlayRows row) => row switch
     {
+        OverlayRows.Clock => ShowClock,
         OverlayRows.Queue => ShowQueue,
         OverlayRows.Last => ShowLast,
         OverlayRows.Eta => ShowEta,
@@ -176,6 +180,7 @@ internal sealed class AppSettings
     {
         switch (row)
         {
+            case OverlayRows.Clock: ShowClock = visible; break;
             case OverlayRows.Queue: ShowQueue = visible; break;
             case OverlayRows.Last: ShowLast = visible; break;
             case OverlayRows.Eta: ShowEta = visible; break;

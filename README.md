@@ -86,7 +86,9 @@ dotnet publish src/ComfyMonitor -c Release -p:PublishSingleFile=true -o publish
 | `OverlayScale` | `1.0` | オーバーレイの倍率（0.5〜3.0） |
 | `DisplayMode` | `"Selected"` | 表示モード（`"Selected"`：選択項目表示、`"Compact"`：最小表示） |
 | `HoverDelayMs` | `500` | 最小表示中にマウスを乗せてから広げるまでの時間（ミリ秒、0〜10000） |
-| `ShowQueue` / `ShowLast` / `ShowEta` / `ShowCpu` / `ShowMem` / `ShowGpu` / `ShowVram` / `ShowTemp` | すべて `true` | オーバーレイの各行を表示する（全部 `false` にすると ComfyUI の行だけ出す） |
+| `ShowClock` / `ShowQueue` / `ShowLast` / `ShowEta` / `ShowCpu` / `ShowMem` / `ShowGpu` / `ShowVram` / `ShowTemp` | すべて `true` | オーバーレイの各行を表示する（全部 `false` にすると ComfyUI の行だけ出す）。`ShowClock` は Windows の時刻（年月日時分秒、書式はテーマに合わせる） |
+| `ClockLarge` | `false` | 時分秒を 2 倍の大きさの文字で出す（日付は右に小さく。行の高さは数字に合わせて詰める） |
+| `ClockInCompact` | `false` | 最小表示（CPU・MEM）にも時刻の行を出す |
 | `ShowDisks` | `[]` | 行を出す物理ディスク（例 `["2 C:"]`。メニューの「表示する項目」で選べる） |
 | `ShowNetwork` | `false` | 通信量の行を出す |
 | `NetworkAdapter` | `""` | 通信量を見るアダプタ。空なら既定の通信経路のアダプタを自動で選ぶ。`"Wi-Fi"` のような接続の名前か、製品名で固定できる |

@@ -34,12 +34,12 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 |---|---|
 | `src/ComfyMonitor/Program.cs` | Mutex で二重起動を防ぐ。自動起動の登録形式を直し、`--startup` 付きならトレイに格納したまま起動する |
 | `TrayAppContext.cs` | Timer、トレイアイコンの描画、メニュー、通知、終了処理 |
-| `OverlayForm.cs` | 枠なし・最前面のウィンドウ。`Render` でテーマに応じて行と枠を描画し、使用率の背景バー（`BarAnimator` で滑らかに動かす）、画像プレビューのスライド表示、温度の警告色、Ctrl+ホイールでの拡大縮小を扱う |
+| `OverlayForm.cs` | 枠なし・最前面のウィンドウ。`Render` でテーマに応じて行と枠を描画し、使用率の背景バー（`BarAnimator` で滑らかに動かす）、画像プレビューのスライド表示、温度の警告色、Ctrl+ホイールでの拡大縮小を扱う。一番上の時刻の行（`ClockText` / `ClockParts` / `ClockColor` でテーマごとの書式と色、`ClockLarge` なら大きな文字の行＝`Row.Big`。高さは数字の実寸＋余白の `_bigRowHeight`）を `_clockTimer` で毎秒描き直す |
 | `ComfyClient.cs` | `GET /prompt`、`GET /history?max_items=1`、`GET /view`（画像）を呼ぶ。失敗したら null を返す |
 | `Thumbnail.cs` | プレビュー用の縮小画像の生成（`Create`）と、枠に収めるサイズの計算（`Fit`） |
 | `PreviewPlaylist.cs` | スライドする画像の並びと位置。削除された画像を参照で 1 枚ずつ外せる。`StopAtLast` で一巡後に最後の画像で止める（UI 非依存） |
 | `LayeredWindow.cs` | `UpdateLayeredWindow` のラッパー。ピクセルごとのα値でオーバーレイを画面に出す |
-| `OverlayMode.cs` | 表示モード（`DisplayMode`：選択項目表示／最小表示）。本体に出す行（`MainRows`）、最小表示中にマウスを乗せて広げるときの上端と向き（`Expand`）、モードを変えて大きさが変わったときの位置（`AnchorResize`）、ダブルクリックの判定（`IsDoubleClick`）、続けて押した回数（`ClickCounter`：ダブル・トリプルクリックの区別）（UI 非依存） |
+| `OverlayMode.cs` | 表示モード（`DisplayMode`：選択項目表示／最小表示）。本体に出す行（`MainRows`。最小表示に時刻を足すかは `CompactRowsFor`）、最小表示中にマウスを乗せて広げるときの上端と向き（`Expand`）、モードを変えて大きさが変わったときの位置（`AnchorResize`）、ダブルクリックの判定（`IsDoubleClick`）、続けて押した回数（`ClickCounter`：ダブル・トリプルクリックの区別）（UI 非依存） |
 | `MemoForm.cs` | トリプルクリックで出すメモ欄（Issue #15）。オーバーレイに付けて上か下に出す別の窓（オーナーはオーバーレイ）。縁のドラッグで高さを変える。カット・コピー・元に戻す・全消去の操作（ボタンはオーバーレイ側に描く。`MemoButton`）。細いスクロールバー（`MemoScrollBar`）と、行の数・先頭の行を扱う入力欄（`MemoTextBox`）。内容の保存（`MemoStore`：`%APPDATA%\ComfyMonitor\memo.txt`） |
 | `MemoLogic.cs` | メモ欄の元に戻す履歴（`MemoHistory`：既定 20 件、続けた入力は 1 件にまとめる）、置く位置（`MemoLayout.Place`）、ドラッグ後の高さ（`DraggedHeight`）、オーバーレイの行に置くボタンの位置（`ButtonRects`）、行の文字がボタンにかかるか（`ButtonsNeedOwnRow`）、細いスクロールバーのつまみ（`ScrollThumb` / `FirstLineAt`）、コピー・カットの対象（`Target`）（UI 非依存） |
 | `AppVersion.cs` | 右クリックメニューに出す版（Issue #16）。ビルド時に入れた InformationalVersion を読む |
@@ -77,6 +77,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - `_polling` 中に来たティックは捨てずに `RefreshLocalView` を呼び、GPU・CPU・メモリ・I/O だけ読み直して、ComfyUI の値は `_shownComfy`（最後の結果）のまま表示する。`QueueTracker` などの追跡・通知は進めない（問い合わせが返ったときだけ）。ComfyUI が `127.0.0.1` で待ち受けていないと接続拒否まで約 2 秒かかり、以前は表示の更新がその間止まって、更新間隔を 0.25 秒にしても約 2 秒ごとにしか動かなかった。
 - NVML の呼び出しは同期だが一瞬で終わるので、UI スレッドで呼んでよい。`SystemMonitor` も同じ。
 - `TopmostKeeper` の WinEvent（`WINEVENT_OUTOFCONTEXT`）のコールバックは、フックを登録した UI スレッドのメッセージループで届く。コールバックのデリゲートはフィールドに持って、GC に回収させない。
+- 時刻の行は `_clockTimer`（UI スレッドの Timer）で、秒が変わった直後（次の秒の頭 +15ms）に `RebuildClockRow` → `Render` する。ポーリングとは独立。オーバーレイが非表示か、時刻を出す可能性が無い（`ClockWanted`）ときは止める。
 - 画像のデコードと縮小だけは `Task.Run` で行う。`_previewLoading` で同時に 1 本しか走らせない。終了時は `_shutdown` でキャンセルする。読み込みが終わった時点で OFF・終了・履歴削除になっていたら、結果は捨てる。
 - `AdvanceSlideAsync` は存在確認を await する。戻ってきたら `PreviewPlaylist.Generation` を比べ、その間に並びが差し替わっていたら何もしない。`_checkingSlide` で同時に 1 本しか走らせない。
 
@@ -90,6 +91,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | ディスク・通信量の表示を変える | `IoMonitor`（取得）→ `OverlayForm.UpdateView` の末尾（行の文字・バー）→ メニューは `TrayAppContext.RebuildIoItems` | 行の幅は 30 文字。速度は `Format.Rate`（5 文字以内）。`IoMonitorTests` を直す |
 | 最小表示の行や、マウスを乗せたときの広げ方を変える | `OverlayMode.CompactRows` / `Expand` / `AnchorResize` → `OverlayForm.SetDisplayMode` / `TrackHover` / `Collapse` / `CurrentRows` | `DisplayModeTests` を直す |
 | 更新間隔の候補を変える | `TrayAppContext.PollChoicesSec` / `SlideChoicesSec` | 候補にない値も settings.json で指定できる |
+| 時刻の書式・色を変える | `OverlayForm.ClockParts` / `ClockText` / `ClockColor` → 大きく出す行は `ClockRow` と `DrawRows`（`Big` の行）・`UpdateBigRowHeight` | 通常の行は 30 文字（`RowChars`）に収める。大きな文字（`BigFontRatio` 2 倍）は、時分秒と日付を合わせて行の幅に収める。`Clock_MapsToShowClockAndFormatsPerTheme` を直す |
 | ETA の推定方法を変える（例：直近 N 件の平均にする） | `EtaEstimator.Update` | `EtaEstimatorTests` を直す |
 | バーの追従速度を変える | `BarAnimator.TimeConstantFor` | `BarAnimatorTests` を直す |
 | プレビューの対象画像を変える | `HistoryParser.ParseImages` | `PreviewTests` を直す |
@@ -134,11 +136,14 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `ClickCounterTests` | 続けた押下を 1〜3 回と数え、4 回目は新しい 1 回目。間が空く・位置がずれると数え直す。ダブルクリックを確定した後の押下は 3 回目にしない |
 | `MemoHistoryTests` | 1 秒以内に続けた入力は 1 件にまとめる。カット・全消去は入力とまとめない。20 件を超えたら古いものから捨てる |
 | `MemoLayoutTests` | 高さは倍率 1 の値で持ち、拡大率を掛けて出す。画面の下半分なら上、上半分なら下に、オーバーレイと同じ幅で置く。入らなければ広いほうに縮める。ドラッグはオーバーレイから遠い縁。コピー・カットは選択範囲、無ければ全文。ボタンは行の右端から左へ並べる。行の文字がボタンにかかるときだけボタン用の行を足す。全消去の確認は既定で出す。つまみは見えている行の割合で、全部見えていれば出さない |
+| 時刻（`SystemMonitorTests` の `Clock_MapsToShowClockAndFormatsPerTheme`、`DisplayModeTests` の `MainRows_CompactCanIncludeClock`） | `ShowClock` と時刻の行の対応。`ClockLarge`・`ClockInCompact` は既定でオフ。テーマごとの書式（標準 `2026/01/02 03:04:05`、SF `2026-01-02T03:04:05`、サイバーパンク `2026.01.02 // 03:04:05`）がロケールに左右されず 30 文字に収まる。最小表示に時刻を足せる |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
 
 `dotnet test tests/ComfyMonitor.Tests` で実行する。
 
 ## 8. 落とし穴
+- 行の高さは全行同じではない（時刻を大きく出すと `Big` の行ができる）。窓の高さ・プレビューの位置・メモ欄のボタンの位置は、行の数（`rows.Length`）ではなく `RowsHeight` / `RowTop`（ピクセル）で数える。`Big` の行の高さはフォントの行の高さではなく字形の実寸で決める（フォントの高さだと数字の上に余白が出る）。`Big` の行にはメモ欄のボタンを重ねず、ボタン用の行を足す。
+- 最小表示の時刻は `ClockInCompact` だけで決まり、「表示する項目」の時刻のチェック（`ShowClock`）とは関係しない（最小表示は固定の行を出すモードなので）。
 - `queue_remaining` には**実行中の 1 件も含まれる**。
 - 生成中（特に最後の画像保存）は ComfyUI の応答が遅れ、ポーリングが一時的にタイムアウトする。`QueueTracker` は `ResetAfter`（15 秒）未満の途切れでは状態を保つ。以前はタイムアウト 1 回でリセットしていたため、完了通知を取りこぼしていた。HTTP のタイムアウトも 2 秒から 5 秒に延ばした。`EtaEstimator` も、途切れたときに状態を消さない。
 - 冷却完了の通知：完了した時点ですでに冷えていれば、完了の通知に 1 行足して 1 回で出す（続けて出すと、後の通知で前の通知が消えるため）。冷える前にキューが >0 に戻ったら取り消す。GPU の値が取れない間は待ち続ける。
