@@ -112,7 +112,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `EtaEstimatorTests` | 連続実行のときは直前の終了時刻を、空のキューに投入したときは投入した時刻を開始時刻にする。エラーの実行時間は使わない。履歴が無いとき・キューが空のときは null |
 | `TempBarTests` | 30°C 以下は 0、80°C 以上は 1 で、その間は比例する。色は青→緑→赤 |
 | `NotificationSoundTests` | 通知音の設定値の解釈（空＝Windows 既定、`none`、Media のファイル名、絶対パス、見つからなければ Windows 既定に戻す）とメニューの表示名 |
-| `CoolDownReminderTests` | 冷却完了から指定時間後に 1 回だけ再通知する。キューの再投入・未接続で取り消す。0 分はオフ。残り時間（`Remaining`）と、Temp の行の表示（`OverlayForm.CoolingLabel`：`通知 <42°C`／`冷却待ち <42°C`／`通知まで 2min06sec`） |
+| `CoolDownReminderTests` | 冷却完了から指定時間後に 1 回だけ再通知する。キューの再投入・未接続で取り消す。0 分はオフ。残り時間（`Remaining`）と、Temp の行の表示（`OverlayForm.CoolingLabel`：`Alert <42°C`／`Cooling <42°C`／`Alert in 2min06sec`） |
 | `CoolDownTrackerTests` | 完了後にしきい値を下回ったら 1 回だけ出す（しきい値ちょうどでは出ない）。冷える前に再投入したら取り消す。完了時点で冷えていればすぐ出す。未接続でも待ち続ける |
 | `BarAnimatorTests` | τ（時定数）経過で約 63% 進み、目標値に吸着して止まる。時定数は更新間隔の 3 割（80〜1500ms） |
 | `OverlayOpacityTests` | Alt+ホイール 1 ノッチで 5% ずつ変え、0.2〜1.0 に収める |
@@ -142,12 +142,12 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - 生成中（特に最後の画像保存）は ComfyUI の応答が遅れ、ポーリングが一時的にタイムアウトする。`QueueTracker` は `ResetAfter`（15 秒）未満の途切れでは状態を保つ。以前はタイムアウト 1 回でリセットしていたため、完了通知を取りこぼしていた。HTTP のタイムアウトも 2 秒から 5 秒に延ばした。`EtaEstimator` も、途切れたときに状態を消さない。
 - 冷却完了の通知：完了した時点ですでに冷えていれば、完了の通知に 1 行足して 1 回で出す（続けて出すと、後の通知で前の通知が消えるため）。冷える前にキューが >0 に戻ったら取り消す。GPU の値が取れない間は待ち続ける。
 - 通知音：`NotifyIcon.ShowBalloonTip` には「音なし」の指定が無く、選んだ音と Windows の通知音が二重に鳴る。そこで `BalloonNotifier` は NotifyIcon の非公開フィールド `_window`・`_id` をリフレクションで取り、`Shell_NotifyIcon(NIM_MODIFY)` に `NIIF_NOSOUND` を付けて出してから、`SoundPlayer` で選んだ wav を鳴らす。.NET の版上げでフィールド名が変わると取れなくなり、Windows 既定の音で出す（ログに 1 回だけ書く）。版を上げたら通知音を試す。完了と冷却完了を 1 回にまとめて出すときは、完了の音を使う。メニューで音を選ぶと、試聴のために 1 回鳴らす。
-- 冷却完了の再通知（メニュー「冷却完了の再通知」、`CoolDownRemindMin`、0＝オフ）は冷却完了の通知の時刻から数え、1 回だけ出す。キューが >0 になる・新しく完了する・未接続（queue=null）になると取り消す（ComfyUI を閉じた後、翌日の再接続で古い再通知が出ないように）。冷却待ちと違い再起動では引き継がない。分数を途中で変えたら、冷却完了の時刻から数え直す。再通知を待っている間は、Temp の行の `通知 <42°C` の代わりに `通知まで 2min05sec`（`Format.RemindIn`、秒は切り上げ）を出す。表示はポーリングごとに更新する。
+- 冷却完了の再通知（メニュー「冷却完了の再通知」、`CoolDownRemindMin`、0＝オフ）は冷却完了の通知の時刻から数え、1 回だけ出す。キューが >0 になる・新しく完了する・未接続（queue=null）になると取り消す（ComfyUI を閉じた後、翌日の再接続で古い再通知が出ないように）。冷却待ちと違い再起動では引き継がない。分数を途中で変えたら、冷却完了の時刻から数え直す。再通知を待っている間は、Temp の行の `Alert <42°C` の代わりに `Alert in 2min05sec`（`Format.RemindIn`、秒は切り上げ）を出す。表示はポーリングごとに更新する。
 - `AppSettings.Load` は読み込んだ後に保存し直す。版が上がって増えた設定項目も settings.json に書き出される。
 - settings.json を外部で編集すると、`SettingsWatcher` が約 0.3 秒待ってから読み直し、`ApplySettings` で反映する。アプリ自身の保存は `AppSettings.LastWrittenJson` と同じ内容なので無視する（無視しないと、保存→再読み込みを繰り返す）。壊れた JSON のときは、今の設定のまま動く。`ApplySettings` は保存しない。Host/Port を変えたら `ComfyClient` を作り直し、古いほうは 15 秒後に破棄する。GpuIndex を変えたら `NvmlGpuMonitor` を作り直す。
 - キューが空のとき、ETA 欄には最後のプロンプトが終わってからの経過時間を出す（`Format.SinceFinished`）。終了時刻には history の `EndedAt` を使うので、アプリを再起動しても正しい値になる。
 - 冷却待ちの状態はメモリにしか無い。そのため、起動して最初のポーリングで `CoolDownTracker.ResumeAfterRestart` を 1 回だけ呼ぶ。キューが空・最後の生成が 30 分（`CoolDownResumeWindow`）以内に終わっている・まだしきい値以上、のときは冷却待ちから始める。
-- 通知する温度は、Temp の行に常に `通知 <40°C` と出す（待っている間は `冷却待ち <40°C`）。トレイメニューの項目名にも出す。以前は待っている間しか出さなかったので、settings.json を変えても反映されたように見えなかった。
+- 通知する温度は、Temp の行に常に `Alert <40°C` と出す（待っている間は `Cooling <40°C`）。トレイメニューの項目名にも出す。以前は待っている間しか出さなかったので、settings.json を変えても反映されたように見えなかった。
 - `ApplySettings` は、変わった項目を `settings reloaded: CoolDownTempC 42 -> 40` の形でログに書く（`DescribeChanges`）。冷却待ちの開始と終了もログに書く。
 - アプリが消えたときは、`monitor.log` を同じ `[PID]` の行で追う。
   - `launch` → `start` の後に何も無い：外から強制終了された（`taskkill /F`、親のジョブごと終了など。これは何も書けない）。
@@ -158,7 +158,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - エージェントのシェルから `Start-Process` で起動すると、セッションを閉じたときに一緒に止まることがある。動作確認で常駐させるときは `explorer.exe "<exe>"` で起動する（親が explorer になり、切り離される）。
 - 通知が来ないときは、まず `monitor.log` に `queue 1 -> 0` と `notify:` が出ているかを見る。出ているのに表示されない場合は、Windows 側（応答不可モード、通知設定）を疑う。
 - CPU 使用率は、タスクマネージャーと同じ PDH の `% Processor Utility`（動いていた時間の割合 × クロックの上がり下がり）を、100% で止めて出す。以前の `GetSystemTimes`（`% Processor Time` 相当）は、ターボ中に体感より 10〜20 ポイント低く出ていた（実測：Utility 63〜68% に対して 47〜50%）。`GetSystemTimes` は、PDH が使えないときの代わりとして残している。その累計は約 15.6ms 刻みでしか進まないため、全コア合計で 100ms 分に満たない差は捨てて前回の値を出す（設定の反映で `PollAsync` が続けて走ったときに 0% や 100% に振れないように）。起動直後の 1 回は「CPU : --」になる。メモリは「全体 − 利用可能」で、タスクマネージャーの「使用中」とほぼ同じ。
-- 行と画像プレビューはメニューの「表示する項目」で 1 つずつ出し入れできる（以前はプレビューだけ別の項目「プレビューを表示」だった。Issue #10 で統合。settings.json のキーは互換のため `PreviewEnabled` のまま）。文字の行が残り 1 行になると、その項目は無効になり、オフにできない。settings.json で文字の行を全部 false にした場合は、ComfyUI の行を足す（空の窓はつかめず、右クリックもできなくなるため）。Temp の行を消すと、冷却待ちの表示（`冷却待ち <42°C`）も見えなくなる（通知は出る）。バーの目標値は行を消している間も更新するので、表示に戻したときに古い長さから動き出さない。
+- 行と画像プレビューはメニューの「表示する項目」で 1 つずつ出し入れできる（以前はプレビューだけ別の項目「プレビューを表示」だった。Issue #10 で統合。settings.json のキーは互換のため `PreviewEnabled` のまま）。文字の行が残り 1 行になると、その項目は無効になり、オフにできない。settings.json で文字の行を全部 false にした場合は、ComfyUI の行を足す（空の窓はつかめず、右クリックもできなくなるため）。Temp の行を消すと、冷却待ちの表示（`Cooling <42°C`）も見えなくなる（通知は出る）。バーの目標値は行を消している間も更新するので、表示に戻したときに古い長さから動き出さない。
 - CPU のクロックは、PDH のカウンタを英語名で追加する（`PdhAddEnglishCounterW`）。`PdhAddCounter` だと、日本語の Windows ではカウンタ名も日本語でないと通らない。`% Processor Performance` はターボ中に 100 を超えるので、`PDH_FMT_NOCAP100` を付けて読む（付けないと 100 で頭打ちになり、基本クロックしか出ない）。WMI の `Win32_Processor.CurrentClockSpeed` は基本クロック（3600）のまま動かないので使わない。値は `_Total`（全コアの平均）。
 - バーの色は、ETA が青緑、CPU が橙、MEM が桃、GPU が青、VRAM が紫。VRAM・MEM が多いときの警告色も橙系なので、CPU のバーと並ぶと似て見えることがある。
 - CPU 温度は未対応。Windows 標準で管理者権限なしに読める ACPI の温度ゾーン（`\Thermal Zone Information(*)\Temperature`）は、このマザーボードでは 301K（27.85°C）の固定値で、負荷をかけても変わらない。本物の値はカーネルドライバと管理者権限が要る（LibreHardwareMonitor などが常駐していれば、その WMI から読む方法はある）。
