@@ -118,7 +118,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `OverlayOpacityTests` | Alt+ホイール 1 ノッチで 5% ずつ変え、0.2〜1.0 に収める |
 | `SettingsReloadTests` | 範囲の補正、テーマの正規化と再読み込み、書かれていない項目は既定値、壊れた JSON は null、`CopyFrom` が全項目を写す |
 | `CoolDownResumeTests` | 起動時の冷却待ちの引き継ぎ（最近終わっていて、まだ熱いときだけ）。`DescribeChanges` の書式 |
-| `SinceFinishedTests` | キューが空のときの ETA 欄（完了 +経過時間（終了時刻））。時計がずれていてもマイナスにしない |
+| `SinceFinishedTests` | キューが空のときの ETA 欄（Done +経過時間（終了時刻））。時計がずれていてもマイナスにしない |
 | `OverlayScaleTests` | Ctrl+ホイール 1 ノッチで 10% ずつ拡大縮小し、0.5〜3.0 倍の範囲に収める（下限は標準の半分） |
 | `PreviewPlaylistTests` | 削除された画像を外すとき、表示中の位置を保ち、外した画像を破棄する。最後の 1 枚まで外しても落ちない。`StopAtLast` で最後に留まり、止まっていた画像を外すと新しい末尾に移る（先頭へ戻らない） |
 | `SystemMonitorTests` | CPU 使用率は idle の差 ÷（kernel の差 + user の差）で出す。差が 100ms 分に満たないときと逆行のときは null。`Show*` はキーが無ければ true |
