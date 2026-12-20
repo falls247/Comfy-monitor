@@ -751,6 +751,27 @@ public class SystemMonitorTests
         // 文字の行が無ければ ComfyUI の行を足す（プレビューはそのまま）
         Assert.Equal(OverlayRows.Queue | OverlayRows.Preview, OverlayRowSet.Effective(OverlayRows.Preview));
     }
+
+    [Fact]
+    public void Clock_MapsToShowClockAndFormatsPerTheme()
+    {
+        var s = AppSettings.Parse("""{"ShowClock": false}""")!;
+        Assert.False(s.GetVisibleRows().HasFlag(OverlayRows.Clock));
+        Assert.False(s.ClockLarge); // 大きく出すのは既定でオフ
+        s.SetRowVisible(OverlayRows.Clock, true);
+        Assert.True(s.ShowClock);
+
+        // 書式はテーマごと。どれも年月日時分秒を含み、行の幅（30 文字）に収まる。ロケールに左右されない
+        var t = new DateTime(2026, 1, 2, 3, 4, 5);
+        Assert.Equal("Time : 2026/01/02 03:04:05", OverlayForm.ClockText(OverlayTheme.Classic, t));
+        Assert.Equal("TIME : 2026-01-02T03:04:05", OverlayForm.ClockText(OverlayTheme.SciFi, t));
+        Assert.Equal("TIME : 2026.01.02 // 03:04:05", OverlayForm.ClockText(OverlayTheme.Cyberpunk, t));
+        foreach (var theme in Enum.GetValues<OverlayTheme>())
+        {
+            Assert.True(OverlayForm.ClockText(theme, t).Length <= 30);
+            Assert.Equal("03:04:05", OverlayForm.ClockParts(theme, t).Time);
+        }
+    }
 }
 
 public class CpuClockTests
@@ -904,6 +925,17 @@ public class DisplayModeTests
         var selected = OverlayRows.Gpu | OverlayRows.Preview;
         Assert.Equal(OverlayRows.Cpu | OverlayRows.Mem, OverlayMode.MainRows(DisplayMode.Compact, selected));
         Assert.Equal(selected, OverlayMode.MainRows(DisplayMode.Selected, selected));
+    }
+
+    [Fact]
+    public void MainRows_CompactCanIncludeClock()
+    {
+        // 最小表示の時刻は ClockInCompact で決める（「表示する項目」の時刻のチェックとは別）。既定は含めない
+        Assert.False(AppSettings.Parse("""{"Port": 8188}""")!.ClockInCompact);
+        var selected = OverlayRows.Gpu;
+        Assert.Equal(OverlayRows.Clock | OverlayRows.Cpu | OverlayRows.Mem,
+            OverlayMode.MainRows(DisplayMode.Compact, selected, clockInCompact: true));
+        Assert.Equal(selected, OverlayMode.MainRows(DisplayMode.Selected, selected, clockInCompact: true));
     }
 
     [Fact]

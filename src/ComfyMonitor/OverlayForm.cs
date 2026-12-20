@@ -29,6 +29,7 @@ internal sealed class OverlayForm : Form
     {
         if (_theme == theme) return;
         _theme = theme;
+        RebuildClockRow(); // 時刻の書式と色はテーマで変わる
         ApplyScale(_scale, raiseEvent: false, refresh: true);
     }
 
@@ -41,8 +42,16 @@ internal sealed class OverlayForm : Form
     /// 1 行分の表示内容。BarKey が null の行はバーを描かない。バーの長さは _bars が滑らかに追従させる。
     /// GradientBar が true の行は、BarColor を使わず、表示中の長さに応じて青→赤のグラデーション色で塗る。
     /// </summary>
+    /// Big の行は Text を大きな文字（_bigFont）で左に、SubText を通常の文字で右に描く。高さは数字の実寸に合わせる（_bigRowHeight）。
     private readonly record struct Row(string Text, Color TextColor, string? BarKey, Color BarColor, bool GradientBar = false,
-        OverlayRows Kind = OverlayRows.None);
+        OverlayRows Kind = OverlayRows.None, bool Big = false, string? SubText = null);
+
+    // 時刻の行。Windows の時刻を、秒が変わった直後に描き直す（ポーリングの間隔とは別に回す）
+    private readonly System.Windows.Forms.Timer _clockTimer = new();
+    private bool _clockLarge;     // 時分秒を大きな文字で出す
+    private bool _clockInCompact; // 最小表示にも時刻の行を出す
+    private Font _bigFont;
+    private int _bigRowHeight;
 
     // _built は全種類の行。そこから本体に出す行（_rows）と、最小表示中にマウスを乗せたとき足す行（_extraRows）を選ぶ
     private Row[] _built = [];
@@ -144,6 +153,11 @@ internal sealed class OverlayForm : Form
         _tempBarMinC = settings.TempBarMinC;
         _tempBarMaxC = settings.TempBarMaxC;
         _font = MakeFont(_scale);
+        _bigFont = MakeFont(_scale, BigFontRatio);
+        UpdateBigRowHeight();
+        _clockLarge = settings.ClockLarge;
+        _clockInCompact = settings.ClockInCompact;
+        _clockTimer.Tick += (_, _) => TickClock();
         _previewEnabled = settings.PreviewEnabled;
         _mode = OverlayMode.Parse(settings.DisplayMode);
         _hoverDelayMs = settings.HoverDelayMs;
@@ -237,6 +251,9 @@ internal sealed class OverlayForm : Form
         const OverlayRows build = OverlayRows.Text;
         var rows = new List<Row>(8);
         void Add(OverlayRows kind, Row row) => rows.Add(row with { Kind = kind });
+
+        // 時刻は一番上に置く（ほかの行の値が変わっても、時刻の位置が動かないように）
+        Add(OverlayRows.Clock, ClockRow(DateTime.Now));
 
         if (build.HasFlag(OverlayRows.Queue))
         {
@@ -370,6 +387,138 @@ internal sealed class OverlayForm : Form
             _animTimer.Start();
         }
 
+        UpdateClockTimer();
+        Render();
+    }
+
+    // ---- 時刻 ----
+
+    /// <summary>
+    /// 時刻の日付と時分秒。書式はテーマに合わせる（標準 2026/12/20、SF は ISO 8601 風の 2026-12-20、
+    /// サイバーパンクは 2026.12.20）。区切りがロケールで変わらないよう InvariantCulture で書く。
+    /// </summary>
+    internal static (string Date, string Time) ClockParts(OverlayTheme theme, DateTime t)
+    {
+        var ci = System.Globalization.CultureInfo.InvariantCulture;
+        string date = theme switch
+        {
+            OverlayTheme.SciFi => t.ToString("yyyy-MM-dd", ci),
+            OverlayTheme.Cyberpunk => t.ToString("yyyy.MM.dd", ci),
+            _ => t.ToString("yyyy/MM/dd", ci),
+        };
+        return (date, t.ToString("HH:mm:ss", ci));
+    }
+
+    /// <summary>通常の高さの時刻の行の文字（RowChars の 30 文字に収める）。</summary>
+    internal static string ClockText(OverlayTheme theme, DateTime t)
+    {
+        var (date, time) = ClockParts(theme, t);
+        return theme switch
+        {
+            OverlayTheme.SciFi => $"TIME : {date}T{time}",
+            OverlayTheme.Cyberpunk => $"TIME : {date} // {time}",
+            _ => $"Time : {date} {time}",
+        };
+    }
+
+    /// <summary>時刻の文字の色。標準はほかの行と同じ、SF は水色、サイバーパンクはネオンの桃色。</summary>
+    internal static Color ClockColor(OverlayTheme theme) => theme switch
+    {
+        OverlayTheme.SciFi => Color.FromArgb(110, 230, 255),
+        OverlayTheme.Cyberpunk => Color.FromArgb(255, 70, 200),
+        _ => Normal,
+    };
+
+    private Row ClockRow(DateTime t)
+    {
+        if (!_clockLarge)
+        {
+            return new Row(ClockText(_theme, t), ClockColor(_theme), null, default, Kind: OverlayRows.Clock);
+        }
+
+        var (date, time) = ClockParts(_theme, t);
+        return new Row(time, ClockColor(_theme), null, default, Kind: OverlayRows.Clock, Big: true, SubText: date);
+    }
+
+    /// <summary>時刻の行を出す可能性があるか（最小表示で広げたときに足す行も含める）。</summary>
+    private bool ClockWanted =>
+        (OverlayRowSet.Effective(_selected) | OverlayMode.MainRows(_mode, _selected, _clockInCompact)).HasFlag(OverlayRows.Clock);
+
+    private void UpdateClockTimer()
+    {
+        if (!Visible || !ClockWanted)
+        {
+            _clockTimer.Stop();
+            return;
+        }
+
+        if (!_clockTimer.Enabled)
+        {
+            ScheduleClockTick();
+            _clockTimer.Start();
+        }
+    }
+
+    // 秒が変わった直後に起きるよう、毎回次の秒の頭までの時間を設定し直す
+    private void ScheduleClockTick() => _clockTimer.Interval = Math.Max(20, 1000 - DateTime.Now.Millisecond + 15);
+
+    private void TickClock()
+    {
+        ScheduleClockTick();
+        RebuildClockRow();
+        Render();
+        UpdateClockTimer();
+    }
+
+    /// <summary>_built の時刻の行を作り直す（行の高さは変えない前提。変わるときは呼び出し側で ApplyLayout する）。</summary>
+    private void RebuildClockRow()
+    {
+        int i = Array.FindIndex(_built, r => r.Kind == OverlayRows.Clock);
+        if (i >= 0)
+        {
+            _built[i] = ClockRow(DateTime.Now);
+            RefreshRowSets();
+        }
+    }
+
+    /// <summary>時刻を大きな文字で出すか。行の高さが変わるので、窓の大きさを直す。</summary>
+    public void SetClockLarge(bool large)
+    {
+        if (_clockLarge == large) return;
+        ResizeAnchored(() =>
+        {
+            _clockLarge = large;
+            RebuildClockRow();
+        });
+    }
+
+    /// <summary>最小表示にも時刻を出すか。</summary>
+    public void SetClockInCompact(bool include)
+    {
+        if (_clockInCompact == include) return;
+        ResizeAnchored(() => _clockInCompact = include);
+    }
+
+    /// <summary>
+    /// 行の高さが変わる切り替え。表示モードの切り替えと同じく、画面の下半分なら下端をそろえる
+    /// （タスクバーの上に置いた窓が下へはみ出さないように）。
+    /// </summary>
+    private void ResizeAnchored(Action change)
+    {
+        Collapse();
+        var before = Bounds;
+        var screen = Screen.FromRectangle(before).Bounds;
+        change();
+        RefreshRowSets();
+        ApplyLayout();
+        var p = OverlayMode.AnchorResize(before, Size, screen);
+        if (p != Location)
+        {
+            Location = p;
+            LocationCommitted?.Invoke(this, Location);
+        }
+
+        UpdateClockTimer();
         Render();
     }
 
@@ -581,8 +730,30 @@ internal sealed class OverlayForm : Form
 
     // ---- 描画とレイアウト ----
 
-    private Font MakeFont(double scale) => new("Consolas", (float)(BaseFontSize * scale),
+    // 大きな文字の行の文字の倍率。時分秒（8 文字）と日付（10 文字）が行の幅（RowChars）に収まる大きさにする
+    private const float BigFontRatio = 2f;
+
+    private Font MakeFont(double scale, float ratio = 1f) => new("Consolas", (float)(BaseFontSize * scale * ratio),
         _theme == OverlayTheme.Classic ? FontStyle.Regular : FontStyle.Bold);
+
+    /// <summary>行の高さの合計（ピクセル）。</summary>
+    private int RowsHeight(Row[] rows) => rows.Sum(HeightOf);
+
+    /// <summary>i 番目の行の上端（行の領域の先頭からの距離）。</summary>
+    private int RowTop(Row[] rows, int i) => rows.Take(i).Sum(HeightOf);
+
+    private int HeightOf(Row row) => row.Big ? _bigRowHeight : RowHeight;
+
+    /// <summary>
+    /// 大きな文字の行の高さ。フォントの行の高さではなく、数字と「:」の字形の実寸に余白（上下に Gap ずつ＋行の間の Gap）を
+    /// 足しただけにする（フォントの行の高さには数字の上に使わない余白があり、そのままだと上が空く）。
+    /// </summary>
+    private void UpdateBigRowHeight()
+    {
+        using var bmp = new Bitmap(1, 1);
+        using var g = Graphics.FromImage(bmp);
+        _bigRowHeight = (int)Math.Ceiling(GlyphBounds(g, "0123456789:", _bigFont).Height) + Gap * 3;
+    }
 
     internal static int ThemePadding(double scale) => (int)Math.Round(14 * scale);
     private int Pad => _theme == OverlayTheme.Classic ? (int)Math.Round(6 * _scale) : ThemePadding(_scale);
@@ -625,7 +796,7 @@ internal sealed class OverlayForm : Form
 
     private bool PreviewOnTop => _expanded && _expandUp;
 
-    private Rectangle PreviewBox(int rowCount, Size size, bool onTop)
+    private Rectangle PreviewBox(int rowsHeight, Size size, bool onTop)
     {
         int side = size.Width - Pad * 2;
         if (onTop)
@@ -633,14 +804,14 @@ internal sealed class OverlayForm : Form
             return new Rectangle(Pad, Pad, side, side);
         }
 
-        int top = Pad + rowCount * RowHeight - Gap + Pad;
+        int top = Pad + rowsHeight - Gap + Pad;
         return new Rectangle(Pad, top, side, size.Height - top - Pad);
     }
 
-    private Size SizeFor(int rowCount, bool preview)
+    private Size SizeFor(int rowsHeight, bool preview)
     {
         int textWidth = TextRenderer.MeasureText(new string('0', RowChars), _font).Width;
-        int height = RowHeight * rowCount + Pad * 2 - (int)Math.Round(2 * _scale);
+        int height = rowsHeight + Pad * 2 - (int)Math.Round(2 * _scale);
         if (preview)
         {
             height += textWidth + Pad; // 行と同じ幅の正方形の枠
@@ -652,8 +823,8 @@ internal sealed class OverlayForm : Form
     /// <summary>_built から、本体の行と、広げたとき足す行を選び直す。</summary>
     private void RefreshRowSets()
     {
-        var main = OverlayMode.MainRows(_mode, _selected);
-        var extra = OverlayRowSet.Effective(_selected) & ~OverlayMode.CompactRows;
+        var main = OverlayMode.MainRows(_mode, _selected, _clockInCompact);
+        var extra = OverlayRowSet.Effective(_selected) & ~OverlayMode.CompactRowsFor(_clockInCompact);
         _rows = [.. _built.Where(r => main.HasFlag(r.Kind))];
         _extraRows = _mode == DisplayMode.Compact ? [.. _built.Where(r => extra.HasFlag(r.Kind))] : [];
     }
@@ -669,7 +840,7 @@ internal sealed class OverlayForm : Form
         DecideMemoRow();
         bool rowChanged = MemoRowShown != _memoRowApplied;
         int before = ClientSize.Height;
-        var size = SizeFor(CurrentRows.Length, CurrentPreview);
+        var size = SizeFor(RowsHeight(CurrentRows), CurrentPreview);
         if (ClientSize != size)
         {
             ClientSize = size;
@@ -723,6 +894,8 @@ internal sealed class OverlayForm : Form
             Collapse();
         }
 
+        UpdateClockTimer(); // 隠している間は時刻を描き直さない
+        RebuildClockRow();
         Render(); // 非表示の間は描画していないので、表示した時に最新の状態を描く
     }
 
@@ -762,7 +935,7 @@ internal sealed class OverlayForm : Form
 
         using var frame = RenderFrame();
         string diagFrame = $"rows={CurrentRows.Length} expanded={_expanded} client={ClientSize.Width}x{ClientSize.Height} " +
-            $"need={SizeFor(CurrentRows.Length, CurrentPreview).Height} at={Left},{Top}";
+            $"need={SizeFor(RowsHeight(CurrentRows), CurrentPreview).Height} at={Left},{Top}";
         if (diagFrame != _diagFrame)
         {
             AppLog.Write($"diag frame: {diagFrame}");
@@ -779,7 +952,7 @@ internal sealed class OverlayForm : Form
     {
         var frame = new Bitmap(size.Width, size.Height, PixelFormat.Format32bppArgb);
         using var g = Graphics.FromImage(frame);
-        var box = PreviewBox(rows.Length, size, previewOnTop);
+        var box = PreviewBox(RowsHeight(rows), size, previewOnTop);
         DrawRows(g, frame.Size, rows, preview && previewOnTop ? box.Bottom : 0);
         DrawMemoButtons(g, rows, preview, previewOnTop, size);
         if (preview)
@@ -815,10 +988,12 @@ internal sealed class OverlayForm : Form
 
         if (styled) DrawFrame(g, size, alpha, cyber, pad);
         using var track = new SolidBrush(Color.FromArgb(alpha, BarTrack));
+        int y = offsetY + pad;
         for (int i = 0; i < rows.Length; i++)
         {
             var row = rows[i];
-            var rect = new Rectangle(pad, offsetY + pad + i * rowH, barW, rowH - gap);
+            var rect = new Rectangle(pad, y, barW, HeightOf(row) - gap);
+            y += HeightOf(row);
             if (row.BarKey is string key)
             {
                 double f = _bars.Get(key);
@@ -845,16 +1020,46 @@ internal sealed class OverlayForm : Form
             LineAlignment = StringAlignment.Center,
             FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces,
         };
+        y = offsetY + pad;
         for (int i = 0; i < rows.Length; i++)
         {
             var row = rows[i];
-            var rect = new RectangleF(pad + gap * 2, offsetY + pad + i * rowH, barW - gap * 2, rowH - gap);
+            var rect = new RectangleF(pad + gap * 2, y, barW - gap * 2, HeightOf(row) - gap);
+            y += HeightOf(row);
             Color ink = row.TextColor;
             if (styled && (ink == Normal || ink == Color.LightSkyBlue))
                 ink = row.GradientBar ? Color.Gold : Color.White;
             using var brush = new SolidBrush(ink);
-            g.DrawString(row.Text, _font, brush, rect, sf);
+            if (!row.Big)
+            {
+                g.DrawString(row.Text, _font, brush, rect, sf);
+                continue;
+            }
+
+            // 大きな文字の行：大きな文字を左に、補足（時刻の日付）を右に通常の文字で。
+            // フォントの行の高さには字形の上の余白（アクセント記号の分）が含まれ、数字は下寄りに描かれる。
+            // 行の高さで中央にそろえると上が空いて見えるので、実際の字形の範囲で上下中央に置く
+            var big = GlyphBounds(g, row.Text, _bigFont);
+            float top = rect.Top + (rect.Height - big.Height) / 2 - big.Top;
+            g.DrawString(row.Text, _bigFont, brush, rect.Left, top, StringFormat.GenericTypographic);
+            if (row.SubText is string sub)
+            {
+                // 日付の下端を、大きな数字の下端にそろえる
+                var small = GlyphBounds(g, sub, _font);
+                float width = g.MeasureString(sub, _font, PointF.Empty, StringFormat.GenericTypographic).Width;
+                float baseline = top + big.Bottom;
+                g.DrawString(sub, _font, brush, rect.Right - gap * 2 - width, baseline - small.Bottom, StringFormat.GenericTypographic);
+            }
         }
+    }
+
+    /// <summary>文字を (0,0) から描いたときの、実際の字形が占める範囲（ピクセル）。</summary>
+    private static RectangleF GlyphBounds(Graphics g, string text, Font font)
+    {
+        using var path = new GraphicsPath();
+        float em = font.SizeInPoints * g.DpiY / 72f;
+        path.AddString(text, font.FontFamily, (int)font.Style, em, PointF.Empty, StringFormat.GenericTypographic);
+        return path.GetBounds();
     }
 
     private static void DrawThemeBar(Graphics g, Rectangle r, Row row, double fraction, byte alpha, bool cyber)
@@ -1055,7 +1260,13 @@ internal sealed class OverlayForm : Form
         }
 
         var row = _memoAbove ? rows[0] : rows[^1];
-        var size = SizeFor(rows.Length, CurrentPreview);
+        if (row.Big)
+        {
+            _memoOwnRow = true; // 大きな文字の行にはボタンを重ねない
+            return;
+        }
+
+        var size = SizeFor(RowsHeight(rows), CurrentPreview);
         var rect = new Rectangle(Pad, 0, size.Width - Pad * 2, RowHeight - Gap);
         var buttons = MemoLayout.ButtonRects(rect, _memoButtons.Count, Gap);
         int textRight = rect.Left + Gap * 2 + TextRenderer.MeasureText(row.Text, _font, Size.Empty, TextFormatFlags.NoPadding).Width;
@@ -1070,9 +1281,9 @@ internal sealed class OverlayForm : Form
             return [];
         }
 
-        int offsetY = preview && previewOnTop ? PreviewBox(rows.Length, size, true).Bottom : 0;
+        int offsetY = preview && previewOnTop ? PreviewBox(RowsHeight(rows), size, true).Bottom : 0;
         int i = _memoAbove ? 0 : rows.Length - 1;
-        var row = new Rectangle(Pad, offsetY + Pad + i * RowHeight, size.Width - Pad * 2, RowHeight - Gap);
+        var row = new Rectangle(Pad, offsetY + Pad + RowTop(rows, i), size.Width - Pad * 2, RowHeight - Gap);
         return MemoLayout.ButtonRects(row, _memoButtons.Count, Gap);
     }
 
@@ -1233,6 +1444,10 @@ internal sealed class OverlayForm : Form
         var old = _font;
         _font = MakeFont(_scale);
         old.Dispose();
+        var oldBig = _bigFont;
+        _bigFont = MakeFont(_scale, BigFontRatio);
+        oldBig.Dispose();
+        UpdateBigRowHeight();
         _previewDirty = true;
         ApplyLayout();
         KeepOnScreen();
@@ -1371,6 +1586,7 @@ internal sealed class OverlayForm : Form
             LocationCommitted?.Invoke(this, Location);
         }
 
+        UpdateClockTimer();
         Render();
         if (mode == DisplayMode.Compact && Visible && Bounds.Contains(Cursor.Position))
         {
@@ -1474,6 +1690,8 @@ internal sealed class OverlayForm : Form
             _playlist.Dispose();
             _previewLayer?.Dispose();
             _font.Dispose();
+            _bigFont.Dispose();
+            _clockTimer.Dispose();
         }
 
         base.Dispose(disposing);

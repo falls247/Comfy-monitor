@@ -25,9 +25,16 @@ internal static class OverlayMode
     public static DisplayMode Toggle(DisplayMode mode) =>
         mode == DisplayMode.Compact ? DisplayMode.Selected : DisplayMode.Compact;
 
+    /// <summary>
+    /// 最小表示で出す行。時刻は設定（ClockInCompact）で足せる。「表示する項目」の時刻のチェックとは別に決める
+    /// （最小表示はチェックと関係なく固定の行を出すモードなので）。
+    /// </summary>
+    public static OverlayRows CompactRowsFor(bool clockInCompact) =>
+        clockInCompact ? CompactRows | OverlayRows.Clock : CompactRows;
+
     /// <summary>オーバーレイ本体に出す行（プレビューを含むかもこのフラグで決まる）。</summary>
-    public static OverlayRows MainRows(DisplayMode mode, OverlayRows selected) =>
-        mode == DisplayMode.Compact ? CompactRows : OverlayRowSet.Effective(selected);
+    public static OverlayRows MainRows(DisplayMode mode, OverlayRows selected, bool clockInCompact = false) =>
+        mode == DisplayMode.Compact ? CompactRowsFor(clockInCompact) : OverlayRowSet.Effective(selected);
 
     /// <summary>
     /// 最小表示中にマウスを乗せて広げたときの上端と向き。左右の位置と幅は変えず、高さだけ height にする。

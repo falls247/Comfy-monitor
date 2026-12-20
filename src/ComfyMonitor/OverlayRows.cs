@@ -20,12 +20,14 @@ internal enum OverlayRows
     Disk = 1 << 9,
     /// <summary>通信量の行（settings.json の ShowNetwork）。</summary>
     Net = 1 << 10,
+    /// <summary>Windows の時刻（年月日時分秒）。オーバーレイの一番上に出す（settings.json の ShowClock）。</summary>
+    Clock = 1 << 11,
 
     /// <summary>
     /// いつも出せる文字の行。ディスク（抜き差しで無くなることがある）・通信量・プレビューは含めない。
     /// 窓が空にならないよう、このうち最低 1 行は出す。
     /// </summary>
-    Text = Queue | Last | Eta | Cpu | Mem | Gpu | Vram | Temp,
+    Text = Clock | Queue | Last | Eta | Cpu | Mem | Gpu | Vram | Temp,
 }
 
 internal static class OverlayRowSet
@@ -33,6 +35,7 @@ internal static class OverlayRowSet
     /// <summary>メニューに並べる順（オーバーレイの上から下と同じ）と、項目名。</summary>
     public static readonly (OverlayRows Row, string Label)[] MenuItems =
     [
+        (OverlayRows.Clock, "時刻"),
         (OverlayRows.Queue, "ComfyUI（キュー数）"),
         (OverlayRows.Last, "Last（前回の処理時間）"),
         (OverlayRows.Eta, "ETA（推定終了）"),
