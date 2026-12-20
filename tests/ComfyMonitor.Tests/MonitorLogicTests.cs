@@ -766,6 +766,9 @@ public class SystemMonitorTests
         Assert.Equal("Time : 2026/01/02 03:04:05", OverlayForm.ClockText(OverlayTheme.Classic, t));
         Assert.Equal("TIME : 2026-01-02T03:04:05", OverlayForm.ClockText(OverlayTheme.SciFi, t));
         Assert.Equal("TIME : 2026.01.02 // 03:04:05", OverlayForm.ClockText(OverlayTheme.Cyberpunk, t));
+        // サイバーパンクだけ、日付を右側の青いネオン（角飾りの Cyan）に合わせる
+        Assert.Equal(System.Drawing.Color.Cyan, OverlayForm.ClockDateColor(OverlayTheme.Cyberpunk));
+        Assert.Null(OverlayForm.ClockDateColor(OverlayTheme.SciFi));
         foreach (var theme in Enum.GetValues<OverlayTheme>())
         {
             Assert.True(OverlayForm.ClockText(theme, t).Length <= 30);

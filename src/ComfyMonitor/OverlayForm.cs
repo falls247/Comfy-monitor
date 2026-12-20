@@ -46,7 +46,7 @@ internal sealed class OverlayForm : Form
     /// </summary>
     /// Big の行は Text を大きな文字（_bigFont）で左に、SubText を通常の文字で右に描く。高さは数字の実寸に合わせる（_bigRowHeight）。
     private readonly record struct Row(string Text, Color TextColor, string? BarKey, Color BarColor, bool GradientBar = false,
-        OverlayRows Kind = OverlayRows.None, bool Big = false, string? SubText = null);
+        OverlayRows Kind = OverlayRows.None, bool Big = false, string? SubText = null, Color? SubColor = null);
 
     // 時刻の行。Windows の時刻を、秒が変わった直後に描き直す（ポーリングの間隔とは別に回す）
     private readonly System.Windows.Forms.Timer _clockTimer = new();
@@ -443,15 +443,21 @@ internal sealed class OverlayForm : Form
         _ => Normal,
     };
 
+    /// <summary>日付だけ別の色にするテーマの色。サイバーパンクは右下の角飾りの青いネオン（Color.Cyan）に合わせる。ほかは null（時刻と同じ色）。</summary>
+    internal static Color? ClockDateColor(OverlayTheme theme) => theme == OverlayTheme.Cyberpunk ? Color.Cyan : null;
+
     private Row ClockRow(DateTime t)
     {
         if (!_clockLarge)
         {
-            return new Row(ClockText(_theme, t), ClockColor(_theme), null, default, Kind: OverlayRows.Clock);
+            // 通常の行では、SubText（日付）の部分だけを SubColor で塗る
+            return new Row(ClockText(_theme, t), ClockColor(_theme), null, default, Kind: OverlayRows.Clock,
+                SubText: ClockDateColor(_theme) is null ? null : ClockParts(_theme, t).Date, SubColor: ClockDateColor(_theme));
         }
 
         var (date, time) = ClockParts(_theme, t);
-        return new Row(time, ClockColor(_theme), null, default, Kind: OverlayRows.Clock, Big: true, SubText: date);
+        return new Row(time, ClockColor(_theme), null, default, Kind: OverlayRows.Clock, Big: true, SubText: date,
+            SubColor: ClockDateColor(_theme));
     }
 
     /// <summary>時刻の行を出す可能性があるか（最小表示で広げたときに足す行も含める）。</summary>
@@ -1049,7 +1055,11 @@ internal sealed class OverlayForm : Form
             using var brush = new SolidBrush(ink);
             if (!row.Big)
             {
-                g.DrawString(row.Text, _font, brush, rect, sf);
+                if (!DrawTinted(g, row, brush, rect, sf))
+                {
+                    g.DrawString(row.Text, _font, brush, rect, sf);
+                }
+
                 continue;
             }
 
@@ -1073,9 +1083,35 @@ internal sealed class OverlayForm : Form
                 // 日付の下端を、大きな数字の下端にそろえる
                 var small = GlyphBounds(g, sub, _font);
                 float baseline = top + big.Bottom;
-                g.DrawString(sub, _font, brush, rect.Right - gap * 2 - subWidth, baseline - small.Bottom, StringFormat.GenericTypographic);
+                using var subBrush = row.SubColor is Color sc ? new SolidBrush(sc) : null;
+                g.DrawString(sub, _font, subBrush ?? brush, rect.Right - gap * 2 - subWidth, baseline - small.Bottom, StringFormat.GenericTypographic);
             }
         }
+    }
+
+    /// <summary>
+    /// 行の文字のうち SubText の部分だけを SubColor で描く（サイバーパンクの時刻の日付）。行に収まらない（「…」で
+    /// 省略する）ときと、塗り分ける部分が無いときは描かずに false を返す（呼び出し側が 1 色で省略して描く）。
+    /// </summary>
+    private bool DrawTinted(Graphics g, Row row, Brush brush, RectangleF rect, StringFormat sf)
+    {
+        if (row.SubColor is not Color color || row.SubText is not string part
+            || row.Text.IndexOf(part, StringComparison.Ordinal) is not (var at and >= 0)
+            || g.MeasureString(row.Text, _font, PointF.Empty, sf).Width > rect.Width)
+        {
+            return false;
+        }
+
+        using var tint = new SolidBrush(color);
+        float x = rect.Left;
+        foreach (var (text, b) in new[] { (row.Text[..at], brush), (part, (Brush)tint), (row.Text[(at + part.Length)..], brush) })
+        {
+            if (text.Length == 0) continue;
+            g.DrawString(text, _font, b, new RectangleF(x, rect.Top, rect.Right - x, rect.Height), sf);
+            x += g.MeasureString(text, _font, PointF.Empty, sf).Width;
+        }
+
+        return true;
     }
 
     /// <summary>文字を (0,0) から描いたときの、実際の字形が占める範囲（ピクセル）。</summary>
