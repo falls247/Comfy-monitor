@@ -74,6 +74,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 ## 5. スレッド規約
 - 処理はすべて UI スレッドで動く（`System.Windows.Forms.Timer` と、await 後に UI のコンテキストへ戻る仕組み）。`ComfyClient` の中だけが `ConfigureAwait(false)` で、呼び出し側は UI のコンテキストに戻る。
 - `_polling` フラグで、前の取得が終わる前に次が始まらないようにしている。HTTP のタイムアウトは 5 秒。
+- `_polling` 中に来たティックは捨てずに `RefreshLocalView` を呼び、GPU・CPU・メモリ・I/O だけ読み直して、ComfyUI の値は `_shownComfy`（最後の結果）のまま表示する。`QueueTracker` などの追跡・通知は進めない（問い合わせが返ったときだけ）。ComfyUI が `127.0.0.1` で待ち受けていないと接続拒否まで約 2 秒かかり、以前は表示の更新がその間止まって、更新間隔を 0.25 秒にしても約 2 秒ごとにしか動かなかった。
 - NVML の呼び出しは同期だが一瞬で終わるので、UI スレッドで呼んでよい。`SystemMonitor` も同じ。
 - `TopmostKeeper` の WinEvent（`WINEVENT_OUTOFCONTEXT`）のコールバックは、フックを登録した UI スレッドのメッセージループで届く。コールバックのデリゲートはフィールドに持って、GC に回収させない。
 - 画像のデコードと縮小だけは `Task.Run` で行う。`_previewLoading` で同時に 1 本しか走らせない。終了時は `_shutdown` でキャンセルする。読み込みが終わった時点で OFF・終了・履歴削除になっていたら、結果は捨てる。
@@ -198,6 +199,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - GPU の値を突き合わせる：`nvidia-smi --query-gpu=utilization.gpu,memory.used,temperature.gpu --format=csv`
 - 設定：`%APPDATA%\ComfyMonitor\settings.json`（トレイメニューから開ける。保存するとすぐに反映される。`monitor.log` に `settings reloaded` と記録される）
 - 自動起動：`reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ComfyMonitor`
+- 行が一瞬消える・窓の大きさが変わる：`monitor.log` の `diag rows:`（`UpdateView` で行の並びが変わった）と `diag frame:`（`Render` で行数・`ClientSize`・必要な高さ・位置・広げているかが変わった）を時刻で追う。rows が変われば値の側、frame だけならレイアウトの側、どちらも無ければアプリの外。原因が分かるまでの一時的な記録で、特定したら外す。
 
 ## 10. 更新ルール
 ファイルやクラスの追加・削除・改名、処理の流れやスレッド規約・永続化の変更、改修レシピの手順、テストの追加をしたら、同じコミットでこの文書も直す。実装と食い違っていたら実装を正しいものとする。

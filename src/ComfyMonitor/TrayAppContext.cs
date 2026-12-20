@@ -234,7 +234,10 @@ internal sealed class TrayAppContext : ApplicationContext
     {
         if (_polling)
         {
-            return; // 前回の取得がまだ終わっていない
+            // 前回の ComfyUI への問い合わせがまだ終わっていない（未接続で接続拒否を待っている・生成中で応答が遅いなど）。
+            // GPU・CPU などローカルの値だけ読み直して出す。問い合わせを待つと、表示の更新が応答時間まで遅れる
+            RefreshLocalView();
+            return;
         }
 
         _polling = true;
@@ -254,11 +257,7 @@ internal sealed class TrayAppContext : ApplicationContext
                 }
             }
 
-            var gpu = _gpu.Read();
-            var sys = _sys.Read();
-            _lastIo = _io.Read();
-            var shownDisks = _settings.ShowDisks.ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var io = _lastIo with { Disks = [.. _lastIo.Disks.Where(d => shownDisks.Contains(d.Key))] };
+            var (gpu, sys, io) = ReadLocal();
             var done = _tracker.Update(queue, DateTime.Now);
             var eta = _eta.Update(queue, _lastRun, DateTimeOffset.Now);
             if (!_cooldownResumeChecked && queue is not null && gpu is not null && _lastRun is not null)
@@ -292,10 +291,8 @@ internal sealed class TrayAppContext : ApplicationContext
                 _ = LoadPreviewAsync(run); // 待たない。ステータス表示の更新を画像の読み込みで遅らせない
             }
 
-            _overlay.UpdateView(queue, _lastRun, eta, gpu, _settings.TempWarnC, coolThresholdC, coolWaiting, DateTimeOffset.Now,
-                sys, _settings.GetVisibleRows(), io, remindIn);
-            SetTrayIcon(queue);
-            _tray.Text = Truncate(BuildTooltip(queue, _lastRun, eta, gpu, sys, _settings.ShowCpu, _settings.ShowMem), 127);
+            _shownComfy = new ComfyView(queue, eta, coolThresholdC, coolWaiting);
+            ShowView(_shownComfy.Value, gpu, sys, io, remindIn);
 
             if (queue != _lastLoggedQueue)
             {
@@ -317,6 +314,49 @@ internal sealed class TrayAppContext : ApplicationContext
         finally
         {
             _polling = false;
+        }
+    }
+
+    /// <summary>ComfyUI から最後に取れた結果のうち、表示に使う分。ローカルの値だけ読み直すときに使い回す。</summary>
+    private readonly record struct ComfyView(int? Queue, EtaInfo? Eta, int? CoolThresholdC, bool CoolWaiting);
+
+    private ComfyView? _shownComfy; // 最初の問い合わせが終わるまでは null（「Offline」と誤って出さない）
+
+    /// <summary>GPU・CPU・メモリ・ディスク・ネットワークを読む。ディスクは表示するものだけに絞る。</summary>
+    private (GpuSnapshot? Gpu, SystemSnapshot Sys, IoSnapshot Io) ReadLocal()
+    {
+        var gpu = _gpu.Read();
+        var sys = _sys.Read();
+        _lastIo = _io.Read();
+        var shownDisks = _settings.ShowDisks.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return (gpu, sys, _lastIo with { Disks = [.. _lastIo.Disks.Where(d => shownDisks.Contains(d.Key))] });
+    }
+
+    private void ShowView(ComfyView comfy, GpuSnapshot? gpu, SystemSnapshot sys, IoSnapshot io, TimeSpan? remindIn)
+    {
+        _overlay.UpdateView(comfy.Queue, _lastRun, comfy.Eta, gpu, _settings.TempWarnC, comfy.CoolThresholdC, comfy.CoolWaiting,
+            DateTimeOffset.Now, sys, _settings.GetVisibleRows(), io, remindIn);
+        SetTrayIcon(comfy.Queue);
+        _tray.Text = Truncate(BuildTooltip(comfy.Queue, _lastRun, comfy.Eta, gpu, sys, _settings.ShowCpu, _settings.ShowMem), 127);
+    }
+
+    /// <summary>ComfyUI の値は前回のまま、ローカルの値だけ読み直して表示する。通知や追跡の状態は変えない。</summary>
+    private void RefreshLocalView()
+    {
+        if (_shownComfy is not ComfyView comfy)
+        {
+            return;
+        }
+
+        try
+        {
+            var (gpu, sys, io) = ReadLocal();
+            var remindAfter = _settings.NotifyOnCoolDown ? TimeSpan.FromMinutes(_settings.CoolDownRemindMin) : TimeSpan.Zero;
+            ShowView(comfy, gpu, sys, io, _coolRemind.Remaining(remindAfter, DateTime.Now));
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write($"refresh error: {ex}");
         }
     }
 
