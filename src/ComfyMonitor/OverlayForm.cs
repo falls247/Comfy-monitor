@@ -34,7 +34,9 @@ internal sealed class OverlayForm : Form
     }
 
     private const float BaseFontSize = 10f;
-    private const int RowChars = 30; // 等幅フォントで幅を固定し、値の変化で窓が伸び縮みしないようにする
+    // 既定の幅（文字数）。等幅フォントで幅を固定し、値の変化で窓が伸び縮みしないようにする。
+    // 実際の幅は _widthChars（右端の枠のドラッグで変わる）。入らない文字は「…」で省略する
+    private const int RowChars = OverlayWidth.DefaultChars;
     internal const double MinScale = 0.5; // 標準（1.0）の半分。タスクバーの高さに収まるように
     internal const double MaxScale = 3.0;
 
@@ -52,6 +54,17 @@ internal sealed class OverlayForm : Form
     private bool _clockInCompact; // 最小表示にも時刻の行を出す
     private Font _bigFont;
     private int _bigRowHeight;
+
+    // 横幅（文字数）。右端の枠をドラッグして変える。ドラッグ中は _resizing で、窓の移動・クリックの数え・広げ戻しをしない
+    private int _widthChars = OverlayWidth.DefaultChars;
+    private bool _resizing;
+    private int _resizeStartX;     // 押したときのカーソルの X（画面座標）
+    private int _resizeStartChars; // 押したときの文字数
+    private long _edgeLastMs = long.MinValue / 2; // 右端の枠を前に押した時刻（ダブルクリックで既定の幅に戻す）
+    private Point _edgeLastPos;
+
+    /// <summary>右端の枠のドラッグ・ダブルクリックで幅が決まった（文字数。0 は既定）。保存は受け取る側が行う。</summary>
+    public event EventHandler<int>? WidthCommitted;
 
     // _built は全種類の行。そこから本体に出す行（_rows）と、最小表示中にマウスを乗せたとき足す行（_extraRows）を選ぶ
     private Row[] _built = [];
@@ -155,6 +168,7 @@ internal sealed class OverlayForm : Form
         _font = MakeFont(_scale);
         _bigFont = MakeFont(_scale, BigFontRatio);
         UpdateBigRowHeight();
+        _widthChars = OverlayWidth.Effective(settings.OverlayWidthChars);
         _clockLarge = settings.ClockLarge;
         _clockInCompact = settings.ClockInCompact;
         _clockTimer.Tick += (_, _) => TickClock();
@@ -810,7 +824,7 @@ internal sealed class OverlayForm : Form
 
     private Size SizeFor(int rowsHeight, bool preview)
     {
-        int textWidth = TextRenderer.MeasureText(new string('0', RowChars), _font).Width;
+        int textWidth = TextRenderer.MeasureText(new string('0', _widthChars), _font).Width;
         int height = rowsHeight + Pad * 2 - (int)Math.Round(2 * _scale);
         if (preview)
         {
@@ -965,6 +979,8 @@ internal sealed class OverlayForm : Form
             }
         }
 
+        DrawResizeGrip(g, size);
+
         return frame;
     }
 
@@ -1019,6 +1035,7 @@ internal sealed class OverlayForm : Form
         {
             LineAlignment = StringAlignment.Center,
             FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.MeasureTrailingSpaces,
+            Trimming = StringTrimming.EllipsisCharacter, // 幅を狭めて入らない文字は「…」で省略する
         };
         y = offsetY + pad;
         for (int i = 0; i < rows.Length; i++)
@@ -1041,14 +1058,22 @@ internal sealed class OverlayForm : Form
             // 行の高さで中央にそろえると上が空いて見えるので、実際の字形の範囲で上下中央に置く
             var big = GlyphBounds(g, row.Text, _bigFont);
             float top = rect.Top + (rect.Height - big.Height) / 2 - big.Top;
-            g.DrawString(row.Text, _bigFont, brush, rect.Left, top, StringFormat.GenericTypographic);
-            if (row.SubText is string sub)
+            float bigWidth = g.MeasureString(row.Text, _bigFont, PointF.Empty, StringFormat.GenericTypographic).Width;
+            using (var trim = new StringFormat(StringFormat.GenericTypographic)
+                   { FormatFlags = StringFormatFlags.NoWrap, Trimming = StringTrimming.EllipsisCharacter })
+            {
+                g.DrawString(row.Text, _bigFont, brush, new RectangleF(rect.Left, top, rect.Width, _bigFont.GetHeight(g) + 1), trim);
+            }
+
+            // 日付は、大きな文字と重ならずに入るときだけ出す（入らなければ時分秒を優先する）
+            float subWidth = row.SubText is null ? 0
+                : g.MeasureString(row.SubText, _font, PointF.Empty, StringFormat.GenericTypographic).Width;
+            if (row.SubText is string sub && bigWidth + gap * 4 + subWidth <= rect.Width - gap * 2)
             {
                 // 日付の下端を、大きな数字の下端にそろえる
                 var small = GlyphBounds(g, sub, _font);
-                float width = g.MeasureString(sub, _font, PointF.Empty, StringFormat.GenericTypographic).Width;
                 float baseline = top + big.Bottom;
-                g.DrawString(sub, _font, brush, rect.Right - gap * 2 - width, baseline - small.Bottom, StringFormat.GenericTypographic);
+                g.DrawString(sub, _font, brush, rect.Right - gap * 2 - subWidth, baseline - small.Bottom, StringFormat.GenericTypographic);
             }
         }
     }
@@ -1330,7 +1355,134 @@ internal sealed class OverlayForm : Form
     protected override void OnMouseMove(MouseEventArgs e)
     {
         base.OnMouseMove(e);
+        if (_resizing)
+        {
+            ResizeTo(OverlayWidth.Drag(_resizeStartChars, Cursor.Position.X - _resizeStartX, CharWidth));
+            return;
+        }
+
         SetHotButton(HitMemoButton(e.Location));
+        // 右端の枠に乗せたら左右の矢印にして、掴めることを示す
+        Cursor = OnRightEdge(e.Location) ? Cursors.SizeWE : Cursors.Default;
+    }
+
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        EndResize();
+    }
+
+    // ほかの窓に入力を取られたとき（Alt+Tab など）も、掴んだ状態を残さない
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        EndResize();
+    }
+
+    // ---- 横幅（右端の枠のドラッグ） ----
+
+    /// <summary>右端の枠の掴める幅。枠の装飾の幅（Pad）と、細い標準の枠でも掴める最低限の幅の大きいほう。</summary>
+    private int GripWidth => Math.Max(Pad, (int)Math.Round(6 * _scale));
+
+    private bool OnRightEdge(Point client) => OverlayWidth.IsRightEdge(client.X, ClientSize.Width, GripWidth)
+        && client.Y >= 0 && client.Y < ClientSize.Height;
+
+    /// <summary>1 文字の幅（ピクセル）。ドラッグの移動量を文字数に直すのに使う。</summary>
+    private double CharWidth => TextRenderer.MeasureText(new string('0', RowChars), _font).Width / (double)RowChars;
+
+    /// <summary>右端の枠を押した。ダブルクリックなら既定の幅に戻し、そうでなければ掴む。</summary>
+    private void PressRightEdge()
+    {
+        long now = _clock.ElapsedMilliseconds;
+        var pos = Cursor.Position;
+        bool dbl = OverlayMode.IsDoubleClick(_edgeLastMs, _edgeLastPos, now, pos,
+            SystemInformation.DoubleClickTime, SystemInformation.DoubleClickSize);
+        _clicks.Reset(); // 枠の操作は、表示モードの切り替え・メモ欄の出し入れに数えない
+        _doubleClickTimer.Stop();
+        if (dbl)
+        {
+            _edgeLastMs = long.MinValue / 2; // 3 回目は新しい 1 回目
+            ResizeTo(OverlayWidth.DefaultChars);
+            KeepOnScreen();
+            WidthCommitted?.Invoke(this, 0);
+            AppLog.Write("overlay: 幅を既定に戻した");
+            return;
+        }
+
+        _edgeLastMs = now;
+        _edgeLastPos = pos;
+        _resizing = true;
+        _resizeStartX = pos.X;
+        _resizeStartChars = _widthChars;
+        Capture = true;
+        Cursor = Cursors.SizeWE;
+        Render(); // 掴んでいる間は右端を光らせる
+    }
+
+    private void EndResize()
+    {
+        if (!_resizing)
+        {
+            return;
+        }
+
+        _resizing = false;
+        Capture = false;
+        KeepOnScreen();
+        Render();
+        if (_widthChars != _resizeStartChars)
+        {
+            WidthCommitted?.Invoke(this, _widthChars);
+            AppLog.Write($"overlay: 幅 {_resizeStartChars} -> {_widthChars} 文字");
+        }
+
+        _hoverClock.Restart(); // 離した後も乗せたままなら、また待ってから広げる
+    }
+
+    private void ResizeTo(int chars)
+    {
+        if (chars == _widthChars)
+        {
+            return;
+        }
+
+        _widthChars = chars;
+        _previewDirty = true;
+        ApplyLayout();
+        Render();
+    }
+
+    /// <summary>settings.json を外部で編集したときの反映（文字数。0 は既定）。</summary>
+    public void SetWidthChars(int chars)
+    {
+        if (_resizing)
+        {
+            return;
+        }
+
+        ResizeTo(OverlayWidth.Effective(chars));
+        KeepOnScreen();
+    }
+
+    /// <summary>掴んでいる間の右端の印。テーマの色で、右端の枠の内側に縦線を引く。</summary>
+    private void DrawResizeGrip(Graphics g, Size size)
+    {
+        if (!_resizing)
+        {
+            return;
+        }
+
+        Color accent = _theme switch
+        {
+            OverlayTheme.SciFi => Color.Cyan,
+            OverlayTheme.Cyberpunk => Color.FromArgb(255, 70, 200),
+            _ => Color.LightSkyBlue,
+        };
+        int w = Math.Max(2, (int)Math.Round(3 * _scale));
+        int x = size.Width - Math.Max(w, GripWidth / 2) - 1;
+        g.CompositingMode = CompositingMode.SourceCopy;
+        using var brush = new SolidBrush(accent);
+        g.FillRectangle(brush, x, Pad, w, Math.Max(1, size.Height - Pad * 2));
     }
 
     protected override void OnMouseLeave(EventArgs e)
@@ -1527,6 +1679,13 @@ internal sealed class OverlayForm : Form
             return;
         }
 
+        if (OnRightEdge(e.Location))
+        {
+            // 右端の枠は幅の変更。広げている間もそのままの大きさで変える（戻すとカーソルの下から枠が逃げる）
+            PressRightEdge();
+            return;
+        }
+
         Collapse(); // ドラッグは元の大きさで行う（離した後、乗せたままなら広げ直す）
         int clicks = _clicks.Press(_clock.ElapsedMilliseconds, Cursor.Position, SystemInformation.DoubleClickTime,
             SystemInformation.DoubleClickSize);
@@ -1622,6 +1781,12 @@ internal sealed class OverlayForm : Form
             // メニューだけが広げた窓の位置に取り残され、オーバーレイと離れた場所に出たように見える（Issue #20）。
             // 閉じた後の確認で、外れていれば戻す（乗せたままなら、また待ってから広げる）
             _hoverClock.Restart();
+            return;
+        }
+
+        if (_resizing)
+        {
+            _hoverClock.Restart(); // 幅を変えている間は、カーソルが窓の外へ出ても広げも戻しもしない
             return;
         }
 

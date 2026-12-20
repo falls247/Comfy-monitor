@@ -225,6 +225,11 @@ internal sealed class TrayAppContext : ApplicationContext
         };
         _memo.VisibleChanged += (_, _) => _memoItem.Checked = _memo.Visible;
         _overlay.SetHoverCompanion(_memo);
+        _overlay.WidthCommitted += (_, chars) =>
+        {
+            _settings.OverlayWidthChars = chars;
+            _settings.Save();
+        };
         _overlay.ScaleCommitted += (_, s) =>
         {
             _settings.OverlayScale = s;
@@ -819,6 +824,7 @@ internal sealed class TrayAppContext : ApplicationContext
         _overlay.SetClockInCompact(_settings.ClockInCompact);
         _overlay.SetOpacity(_settings.OverlayOpacity);
         _overlay.SetScale(_settings.OverlayScale);
+        _overlay.SetWidthChars(_settings.OverlayWidthChars);
         _overlay.SetTempBarRange(_settings.TempBarMinC, _settings.TempBarMaxC);
         if (_settings.OverlayX is int x && _settings.OverlayY is int y)
         {
