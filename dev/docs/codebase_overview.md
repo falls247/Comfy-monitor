@@ -92,7 +92,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | ディスク・通信量の表示を変える | `IoMonitor`（取得）→ `OverlayForm.UpdateView` の末尾（行の文字・バー）→ メニューは `TrayAppContext.RebuildIoItems` | 既定の行の幅（30 文字）に収める。速度は `Format.Rate`（5 文字以内）。`IoMonitorTests` を直す |
 | 最小表示の行や、マウスを乗せたときの広げ方を変える | `OverlayMode.CompactRows` / `Expand` / `AnchorResize` → `OverlayForm.SetDisplayMode` / `TrackHover` / `Collapse` / `CurrentRows` | `DisplayModeTests` を直す |
 | 更新間隔の候補を変える | `TrayAppContext.PollChoicesSec` / `SlideChoicesSec` | 候補にない値も settings.json で指定できる |
-| 時刻の書式・色を変える | `OverlayForm.ClockParts` / `ClockText` / `ClockColor` → 大きく出す行は `ClockRow` と `DrawRows`（`Big` の行）・`UpdateBigRowHeight` | 通常の行は 30 文字（`RowChars`）に収める。大きな文字（`BigFontRatio` 2 倍）は、時分秒と日付を合わせて行の幅に収める。`Clock_MapsToShowClockAndFormatsPerTheme` を直す |
+| 時刻の書式・色を変える | `OverlayForm.ClockParts` / `ClockText` / `ClockColor` / `ClockDateColor`（サイバーパンクの日付だけ Cyan。通常の行は `DrawTinted` で日付の部分だけ塗り分け、省略するときは 1 色）→ 大きく出す行は `ClockRow` と `DrawRows`（`Big` の行）・`UpdateBigRowHeight` | 通常の行は 30 文字（`RowChars`）に収める。大きな文字（`BigFontRatio` 2 倍）は、時分秒と日付を合わせて行の幅に収める。`Clock_MapsToShowClockAndFormatsPerTheme` を直す |
 | 横幅の範囲・掴める枠を変える | `OverlayWidth`（範囲・`Drag`・`IsRightEdge`）→ `OverlayForm.GripWidth` / `PressRightEdge` / `EndResize` / `DrawResizeGrip` | `OverlayWidthTests` を直す。幅は文字数で保存する（拡大率・DPI が変わっても同じ見た目の幅に） |
 | ETA の推定方法を変える（例：直近 N 件の平均にする） | `EtaEstimator.Update` | `EtaEstimatorTests` を直す |
 | バーの追従速度を変える | `BarAnimator.TimeConstantFor` | `BarAnimatorTests` を直す |
