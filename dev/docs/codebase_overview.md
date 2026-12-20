@@ -34,7 +34,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 |---|---|
 | `src/ComfyMonitor/Program.cs` | Mutex で二重起動を防ぐ。自動起動の登録形式を直し、`--startup` 付きならトレイに格納したまま起動する |
 | `TrayAppContext.cs` | Timer、トレイアイコンの描画、メニュー、通知、終了処理 |
-| `OverlayForm.cs` | 枠なし・最前面のウィンドウ。行を自前で描画し（`OnPaint`）、使用率の背景バー（`BarAnimator` で滑らかに動かす）、画像プレビューのスライド表示、温度の警告色、Ctrl+ホイールでの拡大縮小を扱う |
+| `OverlayForm.cs` | 枠なし・最前面のウィンドウ。`Render` でテーマに応じて行と枠を描画し、使用率の背景バー（`BarAnimator` で滑らかに動かす）、画像プレビューのスライド表示、温度の警告色、Ctrl+ホイールでの拡大縮小を扱う |
 | `ComfyClient.cs` | `GET /prompt`、`GET /history?max_items=1`、`GET /view`（画像）を呼ぶ。失敗したら null を返す |
 | `Thumbnail.cs` | プレビュー用の縮小画像の生成（`Create`）と、枠に収めるサイズの計算（`Fit`） |
 | `PreviewPlaylist.cs` | スライドする画像の並びと位置。削除された画像を参照で 1 枚ずつ外せる。`StopAtLast` で一巡後に最後の画像で止める（UI 非依存） |
@@ -82,6 +82,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 ## 6. 改修レシピ
 | やりたいこと | 触る場所（順に） | 注意・テスト |
 |---|---|---|
+| テーマを変える | `AppSettings.Theme` / `GetTheme` → `TrayAppContext.SetTheme` / `ApplySettings` → `OverlayForm.SetTheme` と `MemoForm.SetTheme` | Classic・SciFi・Cyberpunk。未指定・未知の値は Classic。太字と余白の変更時はレイアウトを再計算する。バーの色は全テーマ共通。メモ欄は入力欄を作り直さず、背景と枠を本体と共有する |
 | 描画を変える | `OverlayForm.DrawRows` / `EnsurePreviewLayer` → `Render` | `Invalidate()` は効かないので、`Render()` を呼ぶ。文字は GDI+ の `DrawString` で描く（`TextRenderer` はα値を壊す） |
 | 表示項目を足す | `GpuSnapshot` / `SystemSnapshot` / `LastRunInfo` → 取得するクラス → `OverlayForm.UpdateView` に `Row` を追加（バーを出すなら `_bars.SetTarget` に 0〜1 を渡す）→ `BuildTooltip` | 行の幅は `RowChars` 文字分で固定。ツールチップは 127 文字で切り詰める（優先度の低い行は最後に置く） |
 | 表示・非表示を選べる行を足す | `OverlayRows` にフラグ（文字の行なら `Text` にも足す）→ `OverlayRowSet.MenuItems` に項目名（メニューに自動で並ぶ）→ `AppSettings` に `ShowXxx` と `IsRowVisible` / `SetRowVisible` の分岐 → `OverlayForm.UpdateView` で `Add(OverlayRows.Xxx, new Row(...))` | 既定は true にして、更新しても行が消えないようにする（Issue #10 のディスク・通信は既定で非表示とオーナーが決めた）。`RowVisibilityTests` に対応を足す |
@@ -106,7 +107,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 |---|---|
 | `HistoryParserTests` | 成功・エラーのときの処理時間、空や壊れた JSON は null |
 | `QueueTrackerTests` | 途中で一時的にタイムアウトしても通知を取りこぼさない。流し切ったとき 1 回だけ通知する。再接続して 0 のときは通知しない |
-| `OverlayColorTests` | 温度がしきい値と、しきい値 +5°C を超えたときの色 |
+| `OverlayColorTests` | 温度の警告色、サイバーパンクの四隅の透過、SFの左右の目盛りの対称性。本体とメモ欄は `ThemePadding` と `FramePath` を共有する。標準以外は高さ調整用パネルを隠し、メモ欄の外側寄りの枠内でドラッグを受ける |
 | `PreviewTests` | output 画像を優先し、無ければ temp を使う。縦横比を保って枠に収める。スライドは最後から最初に戻る |
 | `EtaEstimatorTests` | 連続実行のときは直前の終了時刻を、空のキューに投入したときは投入した時刻を開始時刻にする。エラーの実行時間は使わない。履歴が無いとき・キューが空のときは null |
 | `TempBarTests` | 30°C 以下は 0、80°C 以上は 1 で、その間は比例する。色は青→緑→赤 |
@@ -115,7 +116,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `CoolDownTrackerTests` | 完了後にしきい値を下回ったら 1 回だけ出す（しきい値ちょうどでは出ない）。冷える前に再投入したら取り消す。完了時点で冷えていればすぐ出す。未接続でも待ち続ける |
 | `BarAnimatorTests` | τ（時定数）経過で約 63% 進み、目標値に吸着して止まる。時定数は更新間隔の 3 割（80〜1500ms） |
 | `OverlayOpacityTests` | Alt+ホイール 1 ノッチで 5% ずつ変え、0.2〜1.0 に収める |
-| `SettingsReloadTests` | 範囲の補正、書かれていない項目は既定値、壊れた JSON は null、`CopyFrom` が全項目を写す |
+| `SettingsReloadTests` | 範囲の補正、テーマの正規化と再読み込み、書かれていない項目は既定値、壊れた JSON は null、`CopyFrom` が全項目を写す |
 | `CoolDownResumeTests` | 起動時の冷却待ちの引き継ぎ（最近終わっていて、まだ熱いときだけ）。`DescribeChanges` の書式 |
 | `SinceFinishedTests` | キューが空のときの ETA 欄（完了 +経過時間（終了時刻））。時計がずれていてもマイナスにしない |
 | `OverlayScaleTests` | Ctrl+ホイール 1 ノッチで 10% ずつ拡大縮小し、0.5〜3.0 倍の範囲に収める（下限は標準の半分） |

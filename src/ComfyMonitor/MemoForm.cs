@@ -39,6 +39,7 @@ internal sealed class MemoForm : Form
     private const string DoneGlyph = "\uE73E";
 
     private readonly OverlayForm _anchor;
+    private OverlayTheme _theme;
     private readonly MemoTextBox _box;
     private readonly Panel _grip;
     private readonly Panel _body;
@@ -116,7 +117,16 @@ internal sealed class MemoForm : Form
         _body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 4, 2, 4), BackColor = Back };
         _body.Controls.Add(_box);
         _body.Controls.Add(_scroll);
-        _body.Resize += (_, _) => LayoutBody();
+        _body.MouseDown += OnGripDown;
+        _body.MouseMove += OnGripMove;
+        _body.MouseUp += OnGripUp;
+        _body.SizeChanged += (_, _) => { LayoutBody(); UpdateFrameRegion(); _body.Invalidate(); };
+        _body.LocationChanged += (_, _) => UpdateFrameRegion();
+        _body.Paint += (_, e) =>
+        {
+            if (_theme != OverlayTheme.Classic)
+                OverlayForm.DrawFrame(e.Graphics, _body.ClientSize, 255, _theme == OverlayTheme.Cyberpunk, FramePad);
+        };
         Controls.Add(_body);
         Controls.Add(_grip);
 
@@ -210,6 +220,7 @@ internal sealed class MemoForm : Form
         _box.Font = _textFont;
         old.Dispose();
         _grip.Height = GripHeight;
+        SetTheme(_theme);
         Reposition();
         LayoutBody();
         if (Visible)
@@ -219,6 +230,37 @@ internal sealed class MemoForm : Form
     }
 
     /// <summary>オーバーレイの透過度に合わせる（Alt+ホイール・settings.json）。</summary>
+    private int FramePad => OverlayForm.ThemePadding(_scale);
+
+    public void SetTheme(OverlayTheme theme)
+    {
+        _theme = theme;
+        bool classic = theme == OverlayTheme.Classic;
+        Color accent = theme == OverlayTheme.Cyberpunk ? Color.DeepPink : Color.Turquoise;
+        BackColor = _body.BackColor = _box.BackColor = _scroll.BackColor = OverlayForm.ThemeBackground(theme);
+        _box.ForeColor = classic ? Color.Gainsboro : Color.White;
+        _grip.Visible = classic;
+        _body.Cursor = Cursors.Default;
+        _scroll.ForeColor = classic ? Color.FromArgb(95, 95, 108) : accent;
+        _body.Padding = classic ? new Padding(6, 4, 2, 4) : new Padding(FramePad);
+        LayoutBody();
+        UpdateFrameRegion();
+        _body.Invalidate(true);
+    }
+
+    private void UpdateFrameRegion()
+    {
+        if (_theme == OverlayTheme.Classic || _body.Width < 16 || _body.Height < 12)
+        {
+            Region = null;
+            return;
+        }
+        using var path = OverlayForm.FramePath(_body.ClientSize, FramePad);
+        var shape = new Region(path);
+        shape.Translate(_body.Left, _body.Top);
+        Region = shape;
+    }
+
     public void SetOpacity(double opacity) => Opacity = Math.Clamp(opacity, MinOpacity, 1.0);
 
     /// <summary>settings.json の MemoHeight を外部で変えたとき。</summary>
@@ -325,9 +367,13 @@ internal sealed class MemoForm : Form
 
     // ---- 高さの変更（縁のドラッグ） ----
 
+    // テーマ表示では枠の内側をつかむ。標準表示は従来の専用パネルを使う。
+    private bool IsResizeEdge(int y) => _theme != OverlayTheme.Classic &&
+        (_above ? y < GripHeight : y >= _body.Height - GripHeight);
+
     private void OnGripDown(object? sender, MouseEventArgs e)
     {
-        if (e.Button != MouseButtons.Left)
+        if (e.Button != MouseButtons.Left || (sender == _body && !IsResizeEdge(e.Y)))
         {
             return;
         }
@@ -341,6 +387,8 @@ internal sealed class MemoForm : Form
     {
         if (!_dragging)
         {
+            if (sender == _body)
+                _body.Cursor = IsResizeEdge(e.Y) ? Cursors.SizeNS : Cursors.Default;
             return;
         }
 
@@ -648,7 +696,6 @@ internal sealed class MemoTextBox : TextBox
 /// </summary>
 internal sealed class MemoScrollBar : Control
 {
-    private static readonly Color ThumbColor = Color.FromArgb(95, 95, 108);
     private (int Top, int Height)? _thumb;
     private bool _dragging;
 
@@ -675,7 +722,7 @@ internal sealed class MemoScrollBar : Control
         e.Graphics.Clear(BackColor);
         if (_thumb is (int top, int height))
         {
-            using var brush = new SolidBrush(ThumbColor);
+            using var brush = new SolidBrush(ForeColor);
             e.Graphics.FillRectangle(brush, 0, top, Width, height);
         }
     }

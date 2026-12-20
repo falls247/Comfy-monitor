@@ -2,6 +2,8 @@ using System.Text.Json;
 
 namespace ComfyMonitor;
 
+internal enum OverlayTheme { Classic, SciFi, Cyberpunk }
+
 /// <summary>%APPDATA%\ComfyMonitor\settings.json に保存する設定。読めなければ既定値で動く。</summary>
 internal sealed class AppSettings
 {
@@ -13,6 +15,14 @@ internal sealed class AppSettings
     public int TempBarMinC { get; set; } = 30; // Temp バーの 0%（青）
     public int TempBarMaxC { get; set; } = 80; // Temp バーの 100%（赤）
     public double OverlayOpacity { get; set; } = 0.85;
+    public string Theme { get; set; } = nameof(OverlayTheme.Classic);
+
+    public OverlayTheme GetTheme() => Theme switch
+    {
+        nameof(OverlayTheme.SciFi) => OverlayTheme.SciFi,
+        nameof(OverlayTheme.Cyberpunk) => OverlayTheme.Cyberpunk,
+        _ => OverlayTheme.Classic,
+    };
     public bool OverlayVisible { get; set; } = true;
     public int? OverlayX { get; set; }
     public int? OverlayY { get; set; }
@@ -83,6 +93,7 @@ internal sealed class AppSettings
         PollIntervalMs = Math.Clamp(PollIntervalMs, 250, 60_000);
         GpuIndex = Math.Max(0, GpuIndex);
         OverlayOpacity = OverlayForm.ClampOpacity(OverlayOpacity);
+        Theme = GetTheme().ToString();
         OverlayScale = OverlayForm.ClampScale(OverlayScale);
         DisplayMode = OverlayMode.Parse(DisplayMode).ToString();
         HoverDelayMs = Math.Clamp(HoverDelayMs, 0, 10_000);

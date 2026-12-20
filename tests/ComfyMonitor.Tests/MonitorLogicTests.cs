@@ -101,6 +101,48 @@ public class QueueTrackerTests
 public class OverlayColorTests
 {
     [Theory]
+    [InlineData(379, 219, 1.4)]
+    [InlineData(276, 120, 1.0)]
+    public void SciFiTicks_MatchOnBothSides(int width, int height, double scale)
+    {
+        int pad = OverlayForm.ThemePadding(scale);
+        using var frame = new Bitmap(width, height);
+        using var g = Graphics.FromImage(frame);
+        OverlayForm.DrawFrame(g, frame.Size, 255, false, pad);
+        int pixels = 0;
+        for (int y = pad; y < height - pad; y++)
+        for (int x = 2; x < pad; x++)
+        {
+            bool left = frame.GetPixel(x, y).ToArgb() == Color.Turquoise.ToArgb();
+            bool right = frame.GetPixel(width - 1 - x, y).ToArgb() == Color.Turquoise.ToArgb();
+            Assert.Equal(left, right);
+            if (left) pixels++;
+        }
+        Assert.True(pixels > 0);
+    }
+
+    [Theory]
+    [InlineData(175, 138, 10)]
+    [InlineData(377, 298, 17)]
+    [InlineData(416, 86, 22)]
+    public void CyberFrame_LeavesCutCornersTransparent(int width, int height, int pad)
+    {
+        using var frame = new Bitmap(width, height);
+        using var g = Graphics.FromImage(frame);
+        g.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
+        OverlayForm.DrawFrame(g, frame.Size, 140, true, pad);
+        for (int x = 0; x < pad; x++)
+        for (int y = 0; x + y < pad - 1; y++)
+        {
+            Assert.Equal(0, frame.GetPixel(x, y).A);
+            Assert.Equal(0, frame.GetPixel(width-1-x, y).A);
+            Assert.Equal(0, frame.GetPixel(x, height-1-y).A);
+            Assert.Equal(0, frame.GetPixel(width-1-x, height-1-y).A);
+        }
+        Assert.Equal(140, frame.GetPixel(width/2, height/2).A);
+    }
+
+    [Theory]
     [InlineData(79u, "Gainsboro")]
     [InlineData(80u, "Orange")]
     [InlineData(85u, "OrangeRed")]
@@ -533,6 +575,19 @@ public class OverlayOpacityTests
 
 public class SettingsReloadTests
 {
+    [Theory]
+    [InlineData("{}", "Classic")]
+    [InlineData("""{"Theme":"unknown"}""", "Classic")]
+    [InlineData("""{"Theme":"SciFi"}""", "SciFi")]
+    [InlineData("""{"Theme":"Cyberpunk"}""", "Cyberpunk")]
+    public void Reload_NormalizesAndCopiesTheme(string json, string expected)
+    {
+        var current = new AppSettings { Theme = "Cyberpunk" };
+        current.CopyFrom(AppSettings.Parse(json)!);
+        Assert.Equal(expected, current.Theme);
+        Assert.Equal(expected, current.GetTheme().ToString());
+    }
+
     [Fact]
     public void Parse_NormalizesValues_AndKeepsDefaultsForMissingKeys()
     {
