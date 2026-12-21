@@ -32,7 +32,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 ## 3. ファイルマップ
 | ファイル | 役割 |
 |---|---|
-| `src/ComfyMonitor/Program.cs` | Mutex で二重起動を防ぐ。自動起動の登録形式を直し、`--startup` 付きならトレイに格納したまま起動する |
+| `src/ComfyMonitor/Program.cs` | Mutex で二重起動を防ぐ。自動起動の登録形式を直し、`--startup` 付きかどうかを `TrayAppContext` に渡す（表示は手動の起動と同じ。違うのは起動直後の位置の保存だけ） |
 | `TrayAppContext.cs` | Timer、トレイアイコンの描画、メニュー、通知、終了処理 |
 | `OverlayForm.cs` | 枠なし・最前面のウィンドウ。`Render` でテーマに応じて行と枠を描画し、使用率の背景バー（`BarAnimator` で滑らかに動かす）、画像プレビューのスライド表示、温度の警告色、Ctrl+ホイールでの拡大縮小を扱う。一番上の時刻の行（`ClockText` / `ClockParts` / `ClockColor` でテーマごとの書式と色、`ClockLarge` なら大きな文字の行＝`Row.Big`。高さは数字の実寸＋余白の `_bigRowHeight`）を `_clockTimer` で毎秒描き直す |
 | `ComfyClient.cs` | `GET /prompt`、`GET /history?max_items=1`、`GET /view`（画像）を呼ぶ。失敗したら null を返す |
@@ -133,7 +133,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `DisplayModeTests` | 既定は選択項目表示、知らない値でも設定ファイル全体を壊れた扱いにしない。最小表示は CPU・MEM だけ。マウスを乗せて広げるとき、画面の下半分なら上へ（下端を動かさない）、上半分なら下へ広げ、本体のあるモニターからはみ出さない。モード切替で下半分なら下端をそろえる。ダブルクリックは時刻と位置で判定する |
 | `IoMonitorTests` | ディスク・通信量の行は既定で出さない。ディスクの行は「いつも出せる行」に数えない。設定の配列は中身で比べてログに出す。速度は 5 文字以内。ドライブ文字の無いディスクは `Disk<番号>`。PDH のアダプタ名の置き換え。アクティブな時間は 100 − % Idle Time を 0〜100 に収める。通信のバーは送受信の多いほう ÷ リンク速度 |
 | `TopmostKeeperTests` | オーバーレイより上にあって重なっているタスクバー（`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`）を見つける。重ならなければ何もしない。複数あれば一番上のもの。間にオーバーレイに重なる自プロセスの窓（メニューなど）があれば上げない（Issue #20） |
-| `OverlayPlacementTests` | 位置の補正は画面全体を基準にする。タスクバーの上の位置は動かさず、画面の外だけ押し戻す。外したモニターや小さいモニターの座標に残った窓は、残った画面の中へ戻す |
+| `OverlayPlacementTests` | 位置の補正は画面全体を基準にする。タスクバーの上の位置は動かさず、画面の外だけ押し戻す。外したモニターや小さいモニターの座標に残った窓は、残った画面の中へ戻す。自動起動の直後に保留した保存位置へは、そのモニターが揃ってから戻す（`HeldLocationToRestore`） |
 | `AppVersionTests` | メニューの版の表示（`+` 以降のメタデータは出さない、空なら `?`）。ビルドしたアプリに版が入っている |
 | `ClickCounterTests` | 続けた押下を 1〜3 回と数え、4 回目は新しい 1 回目。間が空く・位置がずれると数え直す。ダブルクリックを確定した後の押下は 3 回目にしない |
 | `MemoHistoryTests` | 1 秒以内に続けた入力は 1 件にまとめる。カット・全消去は入力とまとめない。20 件を超えたら古いものから捨てる |
@@ -200,7 +200,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - history の outputs には、ワークフロー途中の PreviewImage が出す `type=temp` の画像も入る。プレビューは `output` だけを使い、`output` が無いときだけ `temp` を使う。
 - オーバーレイは `Form.Opacity` を使わず、レイヤードウィンドウにしている。行は `OverlayOpacity` の半透明、プレビュー枠は不透明。`OnPaint` は空で、すべて `Render()` が 32bit ARGB のビットマップに描いて `LayeredWindow.Update` で出す。行の塗りは `SourceCopy` で行う（重ね塗りでα値が濃くならないように）。プレビュー枠は `_previewLayer` にキャッシュし、画像・枚数・サイズが変わったとき（`_previewDirty`）だけ描き直す。非表示の間は `Render()` が何もしないので、表示した時（`OnVisibleChanged`）に描く。
 - 更新間隔とプレビューの切替間隔（「最終画像で停止」を含む）はトレイメニューから変えられ、すぐに反映されて保存される。settings.json を直接編集した場合も、保存するとすぐに反映される。拡大率は settings.json の `OverlayScale` に保存する。
-- 自動起動は、HKCU の Run キーに `"<exe>" --startup` を登録する。`--startup` 付きで起動したときはオーバーレイを出さない（保存済みの `OverlayVisible` は変えない）。古い版で登録した引数なしの値は、起動時に `RefreshIfEnabled` が書き直す。exe を移動したら登録し直す（メニューの項目をいったんオフにしてからオンにする）。
+- 自動起動は、HKCU の Run キーに `"<exe>" --startup` を登録する。`--startup` 付きでも、手動の起動と同じく保存済みの `OverlayVisible` に従ってオーバーレイを出す。以前は `--startup` のときに出さなかったため、「Windows 起動時に開始」にしてもサインイン後にトレイに入るだけで画面に出なかった（Issue #30）。サインイン直後はモニターや解像度がまだ揃っていないことがあり、そのまま `KeepOnScreen` が寄せた位置を保存すると、タスクバーの上に置いていた位置が失われる。そこで `--startup` のときは `OverlayForm.HoldSavedLocation` を `Show` の前に呼び、`StartupHoldDuration`（2 分）の間は寄せた位置を保存しない。画面構成が変わって（`OnDisplayChanged`）保存位置が画面内に入れば、そこへ戻す（判定は `HeldLocationToRestore`。画面全体で見るのでタスクバーの上も画面内）。ドラッグ・表示モードの切り替えなどユーザーが位置を決めたら（`CommitLocation`）保留をやめる。自動起動で立ち上げたかと表示した位置は `overlay: 自動起動で表示…` とログに書く。古い版で登録した引数なしの値は、起動時に `RefreshIfEnabled` が書き直す。exe を移動したら登録し直す（メニューの項目をいったんオフにしてからオンにする）。
 - プレビュー画像は、ユーザーがすぐ削除することを前提にしている。縮小してメモリに持つのでファイルはロックしない。削除した画像は、遅くとも次の切り替えのとき（`PreviewIntervalSec` 以内）にスライドから外れる。ComfyUI に接続できないときは `ImageExistsAsync` が null を返し、画像は外さない（再起動しただけでプレビューが空にならないように）。
 
 ## 9. 調べ方
