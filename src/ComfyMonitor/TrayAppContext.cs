@@ -51,7 +51,10 @@ internal sealed class TrayAppContext : ApplicationContext
     private LastRunInfo? _lastRun;
     private string _iconKey = "";
 
-    /// <param name="launchedAtStartup">Windows 起動時の自動起動なら true。トレイに格納したままで、オーバーレイは出さない。</param>
+    /// <param name="launchedAtStartup">
+    /// Windows 起動時の自動起動なら true。手動の起動と同じくオーバーレイを出す（Issue #30）。
+    /// サインイン直後はモニターがまだ揃っていないことがあるので、しばらくは画面内へ寄せた位置を保存しない。
+    /// </param>
     public TrayAppContext(AppSettings settings, bool launchedAtStartup = false)
     {
         _settings = settings;
@@ -239,11 +242,19 @@ internal sealed class TrayAppContext : ApplicationContext
         _overlay.UpdateView(null, null, null, _gpu.Read(), settings.TempWarnC,
             settings.NotifyOnCoolDown ? settings.CoolDownTempC : null, false, DateTimeOffset.Now,
             _sys.Read(), settings.GetVisibleRows());
-        // 自動起動のときは前面に出さない（保存済みの OverlayVisible は変えないので、次に手動で起動すれば出る）
-        if (settings.OverlayVisible && !launchedAtStartup)
+        // 自動起動でも手動の起動と同じく、保存済みの OverlayVisible に従って出す（以前は自動起動だとトレイに入るだけだった。Issue #30）
+        if (launchedAtStartup && settings.OverlayX is int sx && settings.OverlayY is int sy)
+        {
+            _overlay.HoldSavedLocation(new Point(sx, sy)); // Show の前に呼ぶ（表示時の KeepOnScreen で位置を保存させない）
+        }
+
+        if (settings.OverlayVisible)
         {
             _overlay.Show();
         }
+
+        AppLog.Write($"overlay: {(launchedAtStartup ? "自動起動" : "起動")}で{(_overlay.Visible ? "表示" : "非表示（OverlayVisible=false）")}"
+            + $"（位置 {_overlay.Location.X},{_overlay.Location.Y}）");
 
         _overlayItem.Checked = _overlay.Visible;
 

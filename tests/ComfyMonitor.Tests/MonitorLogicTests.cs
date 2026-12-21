@@ -903,6 +903,26 @@ public class OverlayPlacementTests
         var small = new Rectangle(3440, 0, 1920, 1080);
         Assert.Equal(new Point(3440 + 1920 - 229, 1080 - 48), OverlayForm.ClampIntoArea(new Rectangle(6500, 1392, 229, 48), small));
     }
+
+    [Fact]
+    public void HeldLocation_MonitorNotReadyYet_NotRestored()
+    {
+        // サインイン直後で 2 台目のモニターがまだ無い。保存位置（2 台目のタスクバーの上）へは戻さない
+        var saved = new Point(3440 + 1700, 1392);
+        Assert.Null(OverlayForm.HeldLocationToRestore(saved, new Point(3211, 1392), new[] { Screen1 }));
+    }
+
+    [Fact]
+    public void HeldLocation_MonitorArrived_RestoredOntoTaskbar()
+    {
+        // モニターが揃ったら、寄せていた窓を保存位置（タスクバーの上も画面内）へ戻す
+        var saved = new Point(3440 + 1700, 1392);
+        var second = new Rectangle(3440, 0, 1920, 1440);
+        Assert.Equal(saved, OverlayForm.HeldLocationToRestore(saved, new Point(3211, 1392), new[] { Screen1, second }));
+        // すでに保存位置にいる・保留していないなら何もしない
+        Assert.Null(OverlayForm.HeldLocationToRestore(saved, saved, new[] { Screen1, second }));
+        Assert.Null(OverlayForm.HeldLocationToRestore(null, new Point(3211, 1392), new[] { Screen1, second }));
+    }
 }
 
 public class DisplayModeTests

@@ -8,7 +8,7 @@ internal static class StartupRegistration
     private const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
     private const string ValueName = "ComfyMonitor";
 
-    /// <summary>自動起動で立ち上がったことを示す引数。これが付いていればトレイに格納したまま起動する。</summary>
+    /// <summary>自動起動で立ち上がったことを示す引数。表示は手動の起動と同じで、サインイン直後の位置の保存を控えるのに使う。</summary>
     public const string StartupArg = "--startup";
 
     private static string ExePath => Environment.ProcessPath ?? Application.ExecutablePath;

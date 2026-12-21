@@ -111,6 +111,13 @@ internal sealed class OverlayForm : Form
 
     // 画面構成が変わった後、落ち着いてから位置を確かめるための 1 回だけのタイマー（WM_DISPLAYCHANGE で起こす）
     private readonly System.Windows.Forms.Timer _displayTimer = new() { Interval = 1000 };
+
+    // サインイン直後の自動起動では、モニターや解像度がまだ揃っていないことがある。その間に画面内へ押し戻した位置を
+    // 保存すると、タスクバーの上に置いていた位置が失われる。HoldSavedLocation の間は補正を保存せず、画面構成が
+    // 落ち着いて保存位置が画面内に戻ったら、そこへ戻す。ユーザーが動かしたら（ドラッグ・表示モードの切り替えなど）やめる
+    internal static readonly TimeSpan StartupHoldDuration = TimeSpan.FromMinutes(2);
+    private Point? _heldLocation;
+    private readonly System.Diagnostics.Stopwatch _holdClock = new();
     private readonly PreviewPlaylist<PreviewItem> _playlist = new();
     private Func<ImageRef, Task<bool?>>? _imageExists;
     private bool _checkingSlide;
@@ -535,7 +542,7 @@ internal sealed class OverlayForm : Form
         if (p != Location)
         {
             Location = p;
-            LocationCommitted?.Invoke(this, Location);
+            CommitLocation();
         }
 
         UpdateClockTimer();
@@ -883,7 +890,7 @@ internal sealed class OverlayForm : Form
                 Location = new Point(Left, Top - dh); // 上に足した行の分だけ上へ伸ばす（下端を動かさない）
                 if (!MemoRowShown)
                 {
-                    LocationCommitted?.Invoke(this, Location); // 行を外して元の位置に戻ったので、保存し直す
+                    CommitLocation(); // 行を外して元の位置に戻ったので、保存し直す
                 }
             }
         }
@@ -923,6 +930,12 @@ internal sealed class OverlayForm : Form
     {
         _displayTimer.Stop();
         var before = Location;
+        if (IsHoldingLocation && !_expanded
+            && HeldLocationToRestore(_heldLocation, Location, Screen.AllScreens.Select(sc => sc.Bounds)) is Point back)
+        {
+            Location = back; // 起動直後に寄せていた窓を、モニターが揃ったので保存位置へ戻す
+        }
+
         KeepOnScreen();
         AppLog.Write(before == Location
             ? $"overlay: 画面構成か DPI が変わった（位置 {Location.X},{Location.Y} のまま）"
@@ -1663,8 +1676,65 @@ internal sealed class OverlayForm : Form
         if (p != Location)
         {
             Location = p;
-            LocationCommitted?.Invoke(this, Location);
+            if (IsHoldingLocation)
+            {
+                AppLog.Write($"overlay: 起動直後なので画面内へ寄せた位置（{p.X},{p.Y}）は保存しない");
+            }
+            else
+            {
+                LocationCommitted?.Invoke(this, Location);
+            }
         }
+    }
+
+    /// <summary>
+    /// 自動起動の直後に呼ぶ。<see cref="StartupHoldDuration"/> の間、画面内へ押し戻した位置を保存せず、
+    /// 画面構成が変わって saved が画面内に戻ったら saved へ戻す。
+    /// </summary>
+    public void HoldSavedLocation(Point saved)
+    {
+        _heldLocation = saved;
+        _holdClock.Restart();
+    }
+
+    private bool IsHoldingLocation
+    {
+        get
+        {
+            if (_heldLocation is null)
+            {
+                return false;
+            }
+
+            if (_holdClock.Elapsed < StartupHoldDuration)
+            {
+                return true;
+            }
+
+            _heldLocation = null; // 時間切れ。以後は通常どおり補正した位置を保存する
+            return false;
+        }
+    }
+
+    /// <summary>ユーザーの操作で決まった位置を保存する。起動直後の保留はやめる。</summary>
+    private void CommitLocation()
+    {
+        _heldLocation = null;
+        LocationCommitted?.Invoke(this, Location);
+    }
+
+    /// <summary>
+    /// 保留中の保存位置へ戻すなら、その位置。saved の左上がどの画面にも入らない（まだモニターが揃っていない）か、
+    /// すでにその位置にいるなら null。画面内かの判定は起動時の InitialLocation と同じく画面全体で行う（タスクバーの上も画面内）。
+    /// </summary>
+    internal static Point? HeldLocationToRestore(Point? saved, Point current, IEnumerable<Rectangle> screens)
+    {
+        if (saved is not Point p || p == current)
+        {
+            return null;
+        }
+
+        return screens.Any(sc => sc.Contains(p)) ? p : null;
     }
 
     /// <summary>bounds が area に収まる左上の位置。area より大きい辺は area の左端・上端に揃える。</summary>
@@ -1746,7 +1816,7 @@ internal sealed class OverlayForm : Form
         const int HTCAPTION = 0x2;
         ReleaseCapture();
         SendMessage(Handle, WM_NCLBUTTONDOWN, HTCAPTION, IntPtr.Zero); // ドラッグ終了まで戻らない
-        LocationCommitted?.Invoke(this, Location);
+        CommitLocation();
         _hoverClock.Restart(); // 離した後も乗せたままなら、また待ってから広げる
     }
 
@@ -1778,7 +1848,7 @@ internal sealed class OverlayForm : Form
         if (p != Location)
         {
             Location = p;
-            LocationCommitted?.Invoke(this, Location);
+            CommitLocation();
         }
 
         UpdateClockTimer();
