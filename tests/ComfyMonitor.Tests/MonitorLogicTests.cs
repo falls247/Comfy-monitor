@@ -1133,11 +1133,11 @@ public class MemoHistoryTests
         h.PushTyping(S("ab"), 600);
         h.PushTyping(S("abc"), 600 + MemoHistory.TypingMergeMs + 1); // 止まってから打った
         Assert.Equal(2, h.Count);
-        Assert.True(h.TryUndo(out var s1));
+        Assert.True(h.TryUndo(S("abcd"), out var s1));
         Assert.Equal("abc", s1.Text);
-        Assert.True(h.TryUndo(out var s2));
+        Assert.True(h.TryUndo(s1, out var s2));
         Assert.Equal("", s2.Text);
-        Assert.False(h.TryUndo(out _));
+        Assert.False(h.TryUndo(s2, out _));
     }
 
     [Fact]
@@ -1160,13 +1160,99 @@ public class MemoHistoryTests
         }
 
         Assert.Equal(MemoHistory.DefaultCapacity, h.Count);
-        MemoState last = default;
-        while (h.TryUndo(out var s))
+        MemoState last = S("25");
+        while (h.TryUndo(last, out var s))
         {
             last = s;
         }
 
         Assert.Equal("5", last.Text); // 0〜4 は捨てた
+    }
+
+    [Fact]
+    public void Redo_ReappliesUndoneSteps_AndCanBeUndoneAgain()
+    {
+        var h = new MemoHistory();
+        h.PushAction(S(""));
+        h.PushAction(S("a"));
+        var now = new MemoState("ab", 1, 1); // 選択範囲も戻る
+        Assert.False(h.TryRedo(now, out _)); // 元に戻していなければ、やり直すものは無い
+
+        Assert.True(h.TryUndo(now, out var s1));
+        Assert.True(h.TryUndo(s1, out var s2));
+        Assert.Equal("", s2.Text);
+
+        Assert.True(h.TryRedo(s2, out var r1));
+        Assert.Equal("a", r1.Text);
+        Assert.True(h.TryRedo(r1, out var r2));
+        Assert.Equal(now, r2);
+        Assert.False(h.TryRedo(r2, out _));
+
+        Assert.True(h.TryUndo(r2, out var again));
+        Assert.Equal("a", again.Text);
+    }
+
+    [Fact]
+    public void Cut_RightAfterTyping_UndoThenRedo_CutsAgain()
+    {
+        var h = new MemoHistory();
+        h.PushTyping(S(""), 0);
+        h.PushAction(S("abc")); // 打った直後にカット
+        Assert.False(h.CanRedo);
+        Assert.True(h.TryUndo(S(""), out var before));
+        Assert.Equal("abc", before.Text);
+        Assert.True(h.CanRedo);
+        Assert.True(h.TryRedo(before, out var cut));
+        Assert.Equal("", cut.Text);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void NewChange_AfterUndo_DiscardsRedo(bool typing)
+    {
+        var h = new MemoHistory();
+        h.PushTyping(S(""), 0);
+        Assert.True(h.TryUndo(S("a"), out var s));
+        if (typing)
+        {
+            h.PushTyping(s, 100); // 元に戻した直後の入力は、前の入力とまとめない
+        }
+        else
+        {
+            h.PushAction(s);
+        }
+
+        Assert.Equal(1, h.Count);
+        Assert.False(h.TryRedo(S("b"), out _));
+    }
+}
+
+public class MemoTextBoxTests
+{
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
+
+    [Fact]
+    public void EditCommands_AreSeparateSteps_AndUndoGoesToOurHistory()
+    {
+        using var box = new MemoTextBox { Multiline = true, Text = "abcd" };
+        _ = box.Handle;
+        bool? command = null;
+        int undo = 0;
+        box.TextChanged += (_, _) => command = box.InEditCommand;
+        box.UndoRequested += (_, _) => undo++;
+
+        box.Select(1, 2);
+        box.DeleteSelection();
+        Assert.Equal("ad", box.Text);
+        Assert.True(command);
+        Assert.False(box.InEditCommand);
+
+        SendMessage(box.Handle, 0x0304, IntPtr.Zero, IntPtr.Zero); // WM_UNDO
+        box.Undo(); // EM_UNDO
+        Assert.Equal(2, undo);
+        Assert.Equal("ad", box.Text); // TextBox 自身の履歴では戻さない
     }
 }
 

@@ -105,6 +105,8 @@ internal sealed class MemoForm : Form
         _box.TextChanged += (_, _) => OnTextChanged();
         _box.KeyDown += OnBoxKeyDown;
         _box.ViewChanged += (_, _) => UpdateScrollBar();
+        _box.UndoRequested += (_, _) => Undo();
+        _box.ContextMenuStrip = BuildEditMenu();
 
         _scroll = new MemoScrollBar { Width = ScrollBarWidth, BackColor = Back };
         _scroll.Scrolled += (_, y) => ScrollTo(y);
@@ -317,7 +319,7 @@ internal sealed class MemoForm : Form
         _anchor.SetMemoButtons(
         [
             new MemoButton(DeleteGlyph, ConfirmClear ? "全部消す（確認あり）" : "全部消す", any, _clearAction),
-            new MemoButton(UndoGlyph, $"元に戻す（Ctrl+Z、{MemoHistory.DefaultCapacity} 回まで）", _history.Count > 0, _undoAction),
+            new MemoButton(UndoGlyph, $"元に戻す（Ctrl+Z、{MemoHistory.DefaultCapacity} 回まで。やり直しは Ctrl+Y）", _history.Count > 0, _undoAction),
             new MemoButton(_copiedMark ? DoneGlyph : CopyGlyph, "コピー（選んでいなければ全文）", any, _copyAction),
             new MemoButton(CutGlyph, "カット（選んでいなければ全文）", any, _cutAction),
         ], _above);
@@ -467,16 +469,32 @@ internal sealed class MemoForm : Form
 
     private void Undo()
     {
-        if (_history.TryUndo(out var s))
+        if (_history.TryUndo(_current, out var s))
         {
-            SetTextSilently(s.Text);
-            int start = Math.Clamp(s.SelectionStart, 0, s.Text.Length);
-            _box.Select(start, Math.Clamp(s.SelectionLength, 0, s.Text.Length - start));
-            _box.ScrollToCaret();
-            AfterChange();
+            Restore(s);
         }
 
         FocusBox();
+    }
+
+    private void Redo()
+    {
+        if (_history.TryRedo(_current, out var s))
+        {
+            Restore(s);
+        }
+
+        FocusBox();
+    }
+
+    /// <summary>履歴の状態（文字と選択範囲）を入力欄に戻す。</summary>
+    private void Restore(MemoState s)
+    {
+        SetTextSilently(s.Text);
+        int start = Math.Clamp(s.SelectionStart, 0, s.Text.Length);
+        _box.Select(start, Math.Clamp(s.SelectionLength, 0, s.Text.Length - start));
+        _box.ScrollToCaret();
+        AfterChange();
     }
 
     /// <summary>ボタンでの変更。前の状態を 1 件として積む。</summary>
@@ -520,11 +538,45 @@ internal sealed class MemoForm : Form
         }
     }
 
+    // ---- 入力欄の右クリックメニュー ----
+
+    /// <summary>
+    /// TextBox 標準の編集メニューの代わり。標準の「元に戻す」は TextBox 自身の履歴（1 回分）を使うので、
+    /// ボタンでの変更を戻せず、やり直しも無い。
+    /// </summary>
+    private ContextMenuStrip BuildEditMenu()
+    {
+        var undo = new ToolStripMenuItem("元に戻す(&U)", null, (_, _) => Undo()) { ShortcutKeyDisplayString = "Ctrl+Z" };
+        var redo = new ToolStripMenuItem("やり直し(&R)", null, (_, _) => Redo()) { ShortcutKeyDisplayString = "Ctrl+Y" };
+        var cut = new ToolStripMenuItem("切り取り(&T)", null, (_, _) => _box.Cut()) { ShortcutKeyDisplayString = "Ctrl+X" };
+        var copy = new ToolStripMenuItem("コピー(&C)", null, (_, _) => _box.Copy()) { ShortcutKeyDisplayString = "Ctrl+C" };
+        var paste = new ToolStripMenuItem("貼り付け(&P)", null, (_, _) => _box.Paste()) { ShortcutKeyDisplayString = "Ctrl+V" };
+        var delete = new ToolStripMenuItem("削除(&D)", null, (_, _) => _box.DeleteSelection());
+        var all = new ToolStripMenuItem("すべて選択(&A)", null, (_, _) => _box.SelectAll()) { ShortcutKeyDisplayString = "Ctrl+A" };
+
+        var menu = new ContextMenuStrip();
+        menu.Items.AddRange([undo, redo, new ToolStripSeparator(), cut, copy, paste, delete, new ToolStripSeparator(), all]);
+        menu.Opening += (_, _) =>
+        {
+            bool selected = _box.SelectionLength > 0;
+            undo.Enabled = _history.Count > 0;
+            redo.Enabled = _history.CanRedo;
+            cut.Enabled = copy.Enabled = delete.Enabled = selected;
+            all.Enabled = _box.TextLength > 0;
+        };
+        return menu;
+    }
+
     // ---- 入力 ----
 
     private void OnBoxKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Control && e.KeyCode == Keys.Z)
+        if (e.Control && (e.KeyCode == Keys.Y || (e.Shift && e.KeyCode == Keys.Z)))
+        {
+            Redo();
+            e.SuppressKeyPress = true;
+        }
+        else if (e.Control && e.KeyCode == Keys.Z)
         {
             Undo(); // TextBox 自身の元に戻すは 1 回分しか無いので、こちらの履歴を使う
             e.SuppressKeyPress = true;
@@ -557,7 +609,7 @@ internal sealed class MemoForm : Form
             return;
         }
 
-        if (_nextIsAction)
+        if (_nextIsAction || _box.InEditCommand)
         {
             _history.PushAction(_current);
         }
@@ -638,12 +690,25 @@ internal sealed class MemoTextBox : TextBox
     private const int EM_LINESCROLL = 0x00B6;
     private const int WM_MOUSEWHEEL = 0x020A;
     private const int WM_PAINT = 0x000F;
+    private const int EM_UNDO = 0x00C7;
+    private const int WM_CUT = 0x0300;
+    private const int WM_PASTE = 0x0302;
+    private const int WM_CLEAR = 0x0303;
+    private const int WM_UNDO = 0x0304;
 
     private int _lastFirst = -1;
     private int _wheelRemainder;
 
     /// <summary>見えている範囲が変わったかもしれない（描き直した・スクロールした）。</summary>
     public event EventHandler? ViewChanged;
+
+    /// <summary>TextBox 自身の「元に戻す」が呼ばれた（Alt+BackSpace など）。TextBox の履歴は使わず、受け取る側が戻す。</summary>
+    public event EventHandler? UndoRequested;
+
+    /// <summary>切り取り・貼り付け・削除の途中か。この間の TextChanged は、続けた入力とまとめない。</summary>
+    public bool InEditCommand { get; private set; }
+
+    public void DeleteSelection() => SendMessage(Handle, WM_CLEAR, IntPtr.Zero, IntPtr.Zero);
 
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
@@ -673,6 +738,28 @@ internal sealed class MemoTextBox : TextBox
             int notches = _wheelRemainder / 120;
             _wheelRemainder -= notches * 120;
             ScrollLines(-notches * (lines > 0 ? lines : 3));
+            return;
+        }
+
+        if (m.Msg is WM_UNDO or EM_UNDO)
+        {
+            UndoRequested?.Invoke(this, EventArgs.Empty);
+            m.Result = 1;
+            return;
+        }
+
+        if (m.Msg is WM_CUT or WM_PASTE or WM_CLEAR)
+        {
+            InEditCommand = true;
+            try
+            {
+                base.WndProc(ref m);
+            }
+            finally
+            {
+                InEditCommand = false;
+            }
+
             return;
         }
 

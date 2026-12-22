@@ -1,11 +1,12 @@
 namespace ComfyMonitor;
 
-/// <summary>メモ欄の内容と選択範囲。元に戻すときに、文字だけでなくカーソルの位置も戻す。</summary>
+/// <summary>メモ欄の内容と選択範囲。元に戻す・やり直すときに、文字だけでなくカーソルの位置も戻す。</summary>
 internal readonly record struct MemoState(string Text, int SelectionStart, int SelectionLength);
 
 /// <summary>
-/// メモ欄の「元に戻す」の履歴（UI 非依存）。変更する前の状態を積み、古いものから捨てる（既定 20 件）。
+/// メモ欄の「元に戻す」と「やり直し」の履歴（UI 非依存）。変更する前の状態を積み、古いものから捨てる（既定 20 件）。
 /// 続けて入力した文字は 1 件にまとめる（1 文字ずつ戻さなくて済むように）。カット・全消去・貼り付けは 1 回で 1 件。
+/// 元に戻した状態はやり直し用に取っておき、新しい変更をしたら捨てる。
 /// </summary>
 internal sealed class MemoHistory
 {
@@ -15,6 +16,7 @@ internal sealed class MemoHistory
     public const int TypingMergeMs = 1000;
 
     private readonly List<MemoState> _states = [];
+    private readonly Stack<MemoState> _redo = new(); // 元に戻す前の状態。元に戻した分しか積まないので、件数は _capacity を超えない
     private readonly int _capacity;
     private long? _lastTypingMs; // 入力が続いている間の最後の時刻。ボタン操作や元に戻した後は null
 
@@ -22,9 +24,12 @@ internal sealed class MemoHistory
 
     public int Count => _states.Count;
 
+    public bool CanRedo => _redo.Count > 0;
+
     /// <summary>カット・全消去・貼り付けの前の状態を積む。次の入力は、これとまとめない。</summary>
     public void PushAction(MemoState before)
     {
+        _redo.Clear();
         Push(before);
         _lastTypingMs = null;
     }
@@ -32,6 +37,7 @@ internal sealed class MemoHistory
     /// <summary>文字を入力する前の状態を積む。前の入力から <see cref="TypingMergeMs"/> 以内なら積まない（まとめる）。</summary>
     public void PushTyping(MemoState before, long nowMs)
     {
+        _redo.Clear();
         bool merge = _lastTypingMs is long last && nowMs - last <= TypingMergeMs;
         _lastTypingMs = nowMs;
         if (!merge)
@@ -40,8 +46,8 @@ internal sealed class MemoHistory
         }
     }
 
-    /// <summary>1 つ前の状態を取り出す。履歴が空なら false。</summary>
-    public bool TryUndo(out MemoState state)
+    /// <summary>1 つ前の状態を取り出し、今の状態をやり直し用に取っておく。履歴が空なら false。</summary>
+    public bool TryUndo(MemoState current, out MemoState state)
     {
         _lastTypingMs = null; // 戻した後の入力は、新しい 1 件にする
         if (_states.Count == 0)
@@ -52,6 +58,20 @@ internal sealed class MemoHistory
 
         state = _states[^1];
         _states.RemoveAt(_states.Count - 1);
+        _redo.Push(current);
+        return true;
+    }
+
+    /// <summary>最後に元に戻した変更をやり直した状態を取り出す。やり直すものが無ければ false。</summary>
+    public bool TryRedo(MemoState current, out MemoState state)
+    {
+        _lastTypingMs = null; // やり直した後の入力は、新しい 1 件にする
+        if (!_redo.TryPop(out state))
+        {
+            return false;
+        }
+
+        _states.Add(current);
         return true;
     }
 
