@@ -25,6 +25,9 @@ internal static class OverlayMode
     public static DisplayMode Toggle(DisplayMode mode) =>
         mode == DisplayMode.Compact ? DisplayMode.Selected : DisplayMode.Compact;
 
+    /// <summary>マウスを乗せたら広げるか。広げるのは最小表示のときだけで、設定（HoverExpand）で止められる。</summary>
+    public static bool ExpandsOnHover(DisplayMode mode, bool hoverExpand) => mode == DisplayMode.Compact && hoverExpand;
+
     /// <summary>
     /// 最小表示で出す行。時刻は設定（ClockInCompact）で足せる。「表示する項目」の時刻のチェックとは別に決める
     /// （最小表示はチェックと関係なく固定の行を出すモードなので）。

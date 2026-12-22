@@ -119,8 +119,17 @@ internal sealed class TrayAppContext : ApplicationContext
             ToolTipText = "最小表示（CPU・MEM）の上に時刻の行を足す",
         };
         modeMenu.DropDownItems.Add(new ToolStripSeparator());
+        var hoverExpandItem = new ToolStripMenuItem("最小表示にマウスを乗せると広げる", null, (_, _) => ToggleHoverExpand())
+        {
+            ToolTipText = "オフにすると、マウスを乗せても最小表示のまま",
+        };
         modeMenu.DropDownItems.Add(clockInCompactItem);
-        modeMenu.DropDownOpening += (_, _) => clockInCompactItem.Checked = _settings.ClockInCompact;
+        modeMenu.DropDownItems.Add(hoverExpandItem);
+        modeMenu.DropDownOpening += (_, _) =>
+        {
+            clockInCompactItem.Checked = _settings.ClockInCompact;
+            hoverExpandItem.Checked = _settings.HoverExpand;
+        };
 
         UpdateModeItems();
 
@@ -607,6 +616,13 @@ internal sealed class TrayAppContext : ApplicationContext
         _overlay.SetClockInCompact(_settings.ClockInCompact);
     }
 
+    private void ToggleHoverExpand()
+    {
+        _settings.HoverExpand = !_settings.HoverExpand;
+        _settings.Save();
+        _overlay.SetHoverExpand(_settings.HoverExpand);
+    }
+
     private void ToggleSlideStopAtLast()
     {
         _settings.PreviewStopAtLast = !_settings.PreviewStopAtLast;
@@ -863,6 +879,7 @@ internal sealed class TrayAppContext : ApplicationContext
         }
 
         _overlay.SetHoverDelay(_settings.HoverDelayMs);
+        _overlay.SetHoverExpand(_settings.HoverExpand);
         _memo.SetPreferredHeight(_settings.MemoHeight);
         _memo.SetOpacity(_settings.OverlayOpacity);
         _memo.SetScale(_settings.OverlayScale);
