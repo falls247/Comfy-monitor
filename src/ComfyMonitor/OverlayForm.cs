@@ -78,6 +78,7 @@ internal sealed class OverlayForm : Form
     private readonly System.Windows.Forms.Timer _hoverTimer = new() { Interval = 50 };
     private readonly System.Diagnostics.Stopwatch _hoverClock = new();
     private int _hoverDelayMs;
+    private bool _hoverExpand;       // false なら、最小表示中にマウスを乗せても広げない
     private bool _expanded;          // マウスオーバーで広げている間 true
     private bool _expandUp;          // 上へ広げたか（タスクバーの上なら上）。上なら足す行とプレビューを上に置く
     private Rectangle _compactBounds; // 広げる前の位置と大きさ（戻すとき・広げた大きさが変わったときの基準）
@@ -182,6 +183,7 @@ internal sealed class OverlayForm : Form
         _previewEnabled = settings.PreviewEnabled;
         _mode = OverlayMode.Parse(settings.DisplayMode);
         _hoverDelayMs = settings.HoverDelayMs;
+        _hoverExpand = settings.HoverExpand;
         _hoverTimer.Tick += (_, _) => TrackHover();
         _slideTimer.Interval = (int)Math.Round(settings.PreviewIntervalSec * 1000);
         _playlist.StopAtLast = settings.PreviewStopAtLast;
@@ -1853,18 +1855,38 @@ internal sealed class OverlayForm : Form
 
         UpdateClockTimer();
         Render();
-        if (mode == DisplayMode.Compact && Visible && Bounds.Contains(Cursor.Position))
-        {
-            StartHover(); // ダブルクリックで最小表示にした直後も、乗せたままなら広げる
-        }
+        StartHoverIfOver(); // ダブルクリックで最小表示にした直後も、乗せたままなら広げる
     }
 
     public void SetHoverDelay(int ms) => _hoverDelayMs = ms;
 
+    /// <summary>最小表示中にマウスを乗せたら広げるか。広げている最中に止めたら、すぐ最小表示に戻す。</summary>
+    public void SetHoverExpand(bool enabled)
+    {
+        if (_hoverExpand == enabled) return;
+        _hoverExpand = enabled;
+        if (enabled)
+        {
+            StartHoverIfOver(); // すでに乗っていると MouseEnter が来ないことがある
+            return;
+        }
+
+        _hoverTimer.Stop();
+        Collapse();
+    }
+
     protected override void OnMouseEnter(EventArgs e)
     {
         base.OnMouseEnter(e);
-        if (_mode == DisplayMode.Compact && !_hoverTimer.Enabled)
+        if (OverlayMode.ExpandsOnHover(_mode, _hoverExpand) && !_hoverTimer.Enabled)
+        {
+            StartHover();
+        }
+    }
+
+    private void StartHoverIfOver()
+    {
+        if (OverlayMode.ExpandsOnHover(_mode, _hoverExpand) && Visible && Bounds.Contains(Cursor.Position))
         {
             StartHover();
         }

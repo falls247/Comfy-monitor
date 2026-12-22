@@ -962,6 +962,18 @@ public class DisplayModeTests
     }
 
     [Fact]
+    public void ExpandsOnHover_DefaultOnAndCanBeTurnedOff()
+    {
+        // 前の版の settings.json にはキーが無い。更新しても、乗せると広がる動きを変えない
+        Assert.True(AppSettings.Parse("""{"DisplayMode": "Compact"}""")!.HoverExpand);
+        Assert.False(AppSettings.Parse("""{"HoverExpand": false}""")!.HoverExpand);
+
+        Assert.True(OverlayMode.ExpandsOnHover(DisplayMode.Compact, hoverExpand: true));
+        Assert.False(OverlayMode.ExpandsOnHover(DisplayMode.Compact, hoverExpand: false));
+        Assert.False(OverlayMode.ExpandsOnHover(DisplayMode.Selected, hoverExpand: true)); // 選択項目表示では広げない
+    }
+
+    [Fact]
     public void Expand_OnTaskbar_GrowsUpKeepingBottomEdge()
     {
         // タスクバーの上（画面の下端）に置いた最小表示：上へ広げ、下端（CPU・MEM の位置）は動かさない

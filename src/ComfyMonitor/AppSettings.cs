@@ -30,6 +30,7 @@ internal sealed class AppSettings
     // 表示モード（"Selected"＝選択項目表示、"Compact"＝最小表示：CPU・MEM だけ）。オーバーレイのダブルクリックかメニューで切り替える
     public string DisplayMode { get; set; } = nameof(ComfyMonitor.DisplayMode.Selected);
     public int HoverDelayMs { get; set; } = 500; // 最小表示中にマウスを乗せてから、オーバーレイを広げてほかの選択項目を足すまで
+    public bool HoverExpand { get; set; } = true; // 最小表示中にマウスを乗せたら広げるか。false なら最小表示のまま
     public bool NotifyOnQueueDone { get; set; } = true;
     public bool NotifyOnCoolDown { get; set; } = true; // キュー完了後、GPU が CoolDownTempC 未満に冷えたら通知
     public int CoolDownTempC { get; set; } = 42;
