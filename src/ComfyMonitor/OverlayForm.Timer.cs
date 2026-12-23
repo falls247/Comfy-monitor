@@ -28,6 +28,7 @@ internal sealed partial class OverlayForm
 
     /// <summary>タイマーのボタンが押された（長押しの繰り返しも含む）。</summary>
     public event EventHandler<TimerButtonEventArgs>? TimerButtonPressed;
+    public Func<bool>? TimerResetOnClick;
 
     private static long Now => Environment.TickCount64;
 
@@ -111,16 +112,10 @@ internal sealed partial class OverlayForm
 
     private int TimerSpacing => Math.Max(1, Gap / 2);
 
-    /// <summary>
-    /// タイマーの行があるときに、行の領域に最低限必要な幅。時間の文字は、超過や時間の桁が増えても幅が変わらないよう
-    /// 「-0:00:00」の幅を取る。無ければ 0。
-    /// </summary>
-    private int TimerMinWidth()
+    private Rectangle[] LayoutTimerButtons(Rectangle row)
     {
-        if (!_rows.Any(r => r.Kind == OverlayRows.Timer)) return 0;
-        string template = new('0', Math.Max(8, _timer.Time.Length));
-        int text = TextRenderer.MeasureText(template, _timerLarge ? _bigFont : _font, Size.Empty, TextFormatFlags.NoPadding).Width;
-        return Gap * 2 + text + Gap * 2 + TimerLayout.ButtonsWidth(TimerButtonHeight, TimerSpacing);
+        int height = TimerLayout.FitButtonHeight(row.Width, TimerButtonHeight, TimerSpacing);
+        return TimerLayout.ButtonRects(row, height, TimerSpacing);
     }
 
     private Rectangle[] TimerButtonRects()
@@ -131,7 +126,7 @@ internal sealed partial class OverlayForm
         var size = ClientSize;
         int offsetY = CurrentPreview && PreviewOnTop ? PreviewBox(RowsHeight(rows), size, true).Bottom : 0;
         var row = new Rectangle(Pad, offsetY + Pad + RowTop(rows, i), size.Width - Pad * 2, HeightOf(rows[i]) - Gap);
-        return TimerLayout.ButtonRects(row, TimerButtonHeight, TimerSpacing);
+        return LayoutTimerButtons(row);
     }
 
     private int HitTimerButton(Point client) => Array.FindIndex(TimerButtonRects(), r => r.Contains(client));
@@ -252,10 +247,18 @@ internal sealed partial class OverlayForm
 
     private void DrawTimerRow(Graphics g, Row row, Rectangle rect)
     {
-        var buttons = TimerLayout.ButtonRects(rect, TimerButtonHeight, TimerSpacing);
-        var font = row.Big ? _bigFont : _font;
+        var buttons = LayoutTimerButtons(rect);
+        var baseFont = row.Big ? _bigFont : _font;
+        float availableWidth = Math.Max(1, buttons[0].Left - rect.Left - Gap * 3);
+        float measuredWidth = g.MeasureString(row.Text, baseFont, PointF.Empty, StringFormat.GenericTypographic).Width;
+        using var fittedFont = measuredWidth > availableWidth
+            ? new Font(baseFont.FontFamily, Math.Max(1, baseFont.Size * availableWidth / measuredWidth), baseFont.Style, baseFont.Unit)
+            : null;
+        var font = fittedFont ?? baseFont;
         g.CompositingMode = CompositingMode.SourceOver;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+        var state = g.Save();
+        g.SetClip(rect, CombineMode.Intersect);
         var glyphs = GlyphBounds(g, "0123456789:-", font);
         float top = rect.Top + (rect.Height - glyphs.Height) / 2 - glyphs.Top;
         var area = new RectangleF(rect.Left + Gap * 2, top, buttons[0].Left - rect.Left - Gap * 3, font.GetHeight(g) + 1);
@@ -277,6 +280,7 @@ internal sealed partial class OverlayForm
         }
 
         DrawTimerButtons(g, buttons);
+        g.Restore(state);
     }
 
     private void DrawTimerButtons(Graphics g, Rectangle[] rects)

@@ -35,6 +35,7 @@ internal sealed class AppSettings
     public bool TimerLarge { get; set; } = false; // タイマーの行を倍の高さ（大きな数字）にする
     public int TimerSeconds { get; set; } = 300; // 最後に設定したタイマーの時間（秒）。リセットで戻る先
     public bool VisualAlerts { get; set; } = true; // 視覚通知（パルス・フラッシュ）を使う
+    public bool LoopTimerSound { get; set; } = false; // タイマー完了のフラッシュ中は通知音を繰り返す
     public bool PulseOnQueueDone { get; set; } = false; // キュー完了の通知でオーバーレイをパルスさせる
     public bool PulseOnCoolDown { get; set; } = false;
     public bool PulseOnCoolDownRemind { get; set; } = false;
@@ -110,7 +111,7 @@ internal sealed class AppSettings
         GpuIndex = Math.Max(0, GpuIndex);
         OverlayOpacity = OverlayForm.ClampOpacity(OverlayOpacity);
         Theme = GetTheme().ToString();
-        OverlayScale = OverlayForm.ClampScale(OverlayScale);
+        OverlayScale = OverlayForm.ClampScale(OverlayScale, GetMode() == ComfyMonitor.DisplayMode.TimerOnly);
         DisplayMode = OverlayMode.Parse(DisplayMode).ToString();
         var back = OverlayMode.Parse(FocusReturnMode);
         FocusReturnMode = (back == ComfyMonitor.DisplayMode.TimerOnly ? ComfyMonitor.DisplayMode.Selected : back).ToString();

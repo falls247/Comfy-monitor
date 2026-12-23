@@ -59,6 +59,30 @@ internal static class NotificationSound
     // 再生中に GC で回収されないよう、最後に鳴らしたものを持っておく
     private static SoundPlayer? _player;
 
+    public static bool ShouldLoopTimer(bool enabled, bool visualAlerts, bool alarmActive, string? sound) =>
+        enabled && visualAlerts && alarmActive && !string.Equals(sound?.Trim(), None, StringComparison.OrdinalIgnoreCase);
+
+    public static void PlayTimerRepeat(string? setting)
+    {
+        try
+        {
+            var choice = Resolve(setting, MediaDirectory, File.Exists);
+            if (choice.File is string file) Play(file);
+            else if (!choice.Silent) SystemSounds.Asterisk.Play();
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write($"sound error: {ex.Message}");
+        }
+    }
+
+    public static void Stop()
+    {
+        _player?.Stop();
+        _player?.Dispose();
+        _player = null;
+    }
+
     public static void Play(string file)
     {
         try

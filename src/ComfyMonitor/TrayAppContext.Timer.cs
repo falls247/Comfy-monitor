@@ -9,11 +9,27 @@ internal sealed partial class TrayAppContext
 
     private readonly CountdownTimer _countdown;
     private readonly System.Windows.Forms.Timer _countdownTick = new() { Interval = 50 }; // 動いている間だけ回す
+    private readonly System.Windows.Forms.Timer _timerSoundTick = new() { Interval = 2000 };
+    private bool _timerAlarmActive;
     private readonly ToolStripMenuItem _showTimerItem;
     private readonly ToolStripMenuItem _timerLargeItem;
 
     // スリープ中の時間も進む時計（GetTickCount64）
     private static long TimerNow => Environment.TickCount64;
+
+    private void UpdateTimerSound()
+    {
+        bool loop = NotificationSound.ShouldLoopTimer(_settings.LoopTimerSound, _settings.VisualAlerts,
+            _timerAlarmActive, _settings.SoundTimerDone);
+        if (!loop && _timerSoundTick.Enabled) NotificationSound.Stop();
+        _timerSoundTick.Enabled = loop;
+    }
+
+    private void ClearTimerSound()
+    {
+        _timerAlarmActive = false;
+        UpdateTimerSound();
+    }
 
     private void TickCountdown()
     {
@@ -42,6 +58,13 @@ internal sealed partial class TrayAppContext
         _overlay.SetCountdownWarning(_countdown.IsCountdownWarning(now));
     }
 
+    private bool ResetElapsedTimerOnClick()
+    {
+        if (_countdown.SetTime <= TimeSpan.Zero || _countdown.Remaining(TimerNow) > TimeSpan.Zero) return false;
+        OnTimerButton(TimerButton.Reset, 0);
+        return true;
+    }
+
     private void OnTimerButton(TimerButton button, int steps)
     {
         TickCountdown(); // 操作の前に、ちょうど 0 秒をまたいでいないかを確かめる
@@ -53,15 +76,18 @@ internal sealed partial class TrayAppContext
                 break;
             case TimerButton.Pause:
                 _countdown.Pause(now);
+                ClearTimerSound();
                 _overlay.ClearTimerAlert();
                 break;
             case TimerButton.Reset:
                 _countdown.Reset();
+                ClearTimerSound();
                 _overlay.ClearTimerAlert();
                 break;
             case TimerButton.Plus or TimerButton.Minus:
                 if (_countdown.Adjust(steps, now))
                 {
+                    ClearTimerSound();
                     _overlay.ClearTimerAlert();
                     SaveTimerSetTime();
                 }
@@ -93,6 +119,7 @@ internal sealed partial class TrayAppContext
 
     private void StartQuickTimer(int minutes)
     {
+        ClearTimerSound();
         _overlay.ClearTimerAlert();
         _countdown.Restart(TimeSpan.FromMinutes(minutes), TimerNow);
         _settings.TimerSeconds = minutes * 60;
@@ -112,8 +139,10 @@ internal sealed partial class TrayAppContext
     {
         AppLog.Write($"notify timer: {Format.TimerTime(_countdown.SetTime)}");
         _overlay.AlertTimerCompleted();
+        _timerAlarmActive = _settings.VisualAlerts;
         BalloonNotifier.Show(_tray, 5000, "タイマー完了", $"{Format.TimerTime(_countdown.SetTime)} が経過した",
             ToolTipIcon.Info, _settings.SoundTimerDone);
+        UpdateTimerSound();
     }
 
     /// <summary>監視の通知に合わせたパルス。通知そのものが無効なら出さない（呼び出し側の値が null になる）。</summary>
@@ -159,16 +188,24 @@ internal sealed partial class TrayAppContext
                 set(!get());
                 _settings.Save();
                 _overlay.SetVisualAlerts(_settings.VisualAlerts);
+                if (!_settings.VisualAlerts) _timerAlarmActive = false;
+                UpdateTimerSound();
             });
+            item.Click += (_, _) => item.Checked = get();
             parent.DropDownOpening += (_, _) => item.Checked = get();
             parent.DropDownItems.Add(item);
         }
 
         Add("視覚通知を使う（パルス・フラッシュ）", () => _settings.VisualAlerts, v => _settings.VisualAlerts = v);
+        Add("タイマー完了音を停止まで繰り返す", () => _settings.LoopTimerSound, v => _settings.LoopTimerSound = v);
         parent.DropDownItems.Add(new ToolStripSeparator());
         Add("キュー完了でパルス", () => _settings.PulseOnQueueDone, v => _settings.PulseOnQueueDone = v);
         Add("GPU 冷却完了でパルス", () => _settings.PulseOnCoolDown, v => _settings.PulseOnCoolDown = v);
         Add("冷却完了の再通知でパルス", () => _settings.PulseOnCoolDownRemind, v => _settings.PulseOnCoolDownRemind = v);
+        parent.DropDown.Closing += (_, e) =>
+        {
+            if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) e.Cancel = true;
+        };
         return parent;
     }
 
@@ -185,11 +222,14 @@ internal sealed partial class TrayAppContext
             else
             {
                 _countdown.Set(time);
+                ClearTimerSound();
                 _overlay.ClearTimerAlert();
             }
         }
 
         _overlay.SetVisualAlerts(_settings.VisualAlerts);
+        if (!_settings.VisualAlerts) _timerAlarmActive = false;
+        UpdateTimerSound();
         _overlay.SetTimerShown(_settings.ShowTimer);
         _overlay.SetTimerLarge(_settings.TimerLarge);
         PushTimerView();
