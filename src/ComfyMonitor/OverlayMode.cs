@@ -8,6 +8,9 @@ internal enum DisplayMode
 
     /// <summary>CPU と MEM の 2 行だけ（プレビューなし）。マウスを乗せると、ほかの選択項目を足して広げる。</summary>
     Compact,
+
+    /// <summary>タイマーの行だけ（タイマーフォーカス）。</summary>
+    TimerOnly,
 }
 
 /// <summary>表示モードと、最小表示中にマウスを乗せて広げるときの位置の計算（UI 非依存）。</summary>
@@ -18,9 +21,9 @@ internal static class OverlayMode
 
     /// <summary>settings.json の文字列を読む。知らない値は選択項目表示にする（設定ファイル全体を壊れた扱いにしない）。</summary>
     public static DisplayMode Parse(string? value) =>
-        string.Equals(value?.Trim(), nameof(DisplayMode.Compact), StringComparison.OrdinalIgnoreCase)
-            ? DisplayMode.Compact
-            : DisplayMode.Selected;
+        string.Equals(value?.Trim(), nameof(DisplayMode.Compact), StringComparison.OrdinalIgnoreCase) ? DisplayMode.Compact
+        : string.Equals(value?.Trim(), nameof(DisplayMode.TimerOnly), StringComparison.OrdinalIgnoreCase) ? DisplayMode.TimerOnly
+        : DisplayMode.Selected;
 
     public static DisplayMode Toggle(DisplayMode mode) =>
         mode == DisplayMode.Compact ? DisplayMode.Selected : DisplayMode.Compact;
@@ -35,9 +38,20 @@ internal static class OverlayMode
     public static OverlayRows CompactRowsFor(bool clockInCompact) =>
         clockInCompact ? CompactRows | OverlayRows.Clock : CompactRows;
 
-    /// <summary>オーバーレイ本体に出す行（プレビューを含むかもこのフラグで決まる）。</summary>
-    public static OverlayRows MainRows(DisplayMode mode, OverlayRows selected, bool clockInCompact = false) =>
-        mode == DisplayMode.Compact ? CompactRowsFor(clockInCompact) : OverlayRowSet.Effective(selected);
+    /// <summary>
+    /// オーバーレイ本体に出す行（プレビューを含むかもこのフラグで決まる）。タイマーの行は、表示が ON ならどのモードでも出し、
+    /// タイマーフォーカスではこの行だけを（ON/OFF に関係なく）出す。
+    /// </summary>
+    public static OverlayRows MainRows(DisplayMode mode, OverlayRows selected, bool clockInCompact = false, bool timer = false)
+    {
+        if (mode == DisplayMode.TimerOnly)
+        {
+            return OverlayRows.Timer;
+        }
+
+        var rows = mode == DisplayMode.Compact ? CompactRowsFor(clockInCompact) : OverlayRowSet.Effective(selected);
+        return timer ? rows | OverlayRows.Timer : rows;
+    }
 
     /// <summary>
     /// 最小表示中にマウスを乗せて広げたときの上端と向き。左右の位置と幅は変えず、高さだけ height にする。
@@ -62,7 +76,10 @@ internal static class OverlayMode
     {
         bool lowerHalf = before.Top + before.Height / 2 >= screen.Top + screen.Height / 2;
         int y = lowerHalf ? before.Bottom - after.Height : before.Top;
-        return OverlayForm.ClampIntoArea(new Rectangle(new Point(before.Left, y), after), screen);
+        // 横幅が変わるのはタイマーの行の出し入れのとき。右半分にあれば右端を動かさない（戻したとき元の位置になる）
+        bool rightHalf = before.Left + before.Width / 2 >= screen.Left + screen.Width / 2;
+        int x = rightHalf ? before.Right - after.Width : before.Left;
+        return OverlayForm.ClampIntoArea(new Rectangle(new Point(x, y), after), screen);
     }
 
     /// <summary>

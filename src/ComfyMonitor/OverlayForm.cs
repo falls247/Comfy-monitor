@@ -14,7 +14,7 @@ namespace ComfyMonitor;
 /// レイヤードウィンドウ（WS_EX_LAYERED）に、ピクセルごとのα値を持つビットマップを UpdateLayeredWindow で渡す。
 /// そのため OnPaint は使わず、描画は Render() に集約している。Invalidate() は効かないので、Render() を呼ぶこと。
 /// </summary>
-internal sealed class OverlayForm : Form
+internal sealed partial class OverlayForm : Form
 {
     private static readonly Color Normal = Color.Gainsboro;
     private static readonly Color Dim = Color.Gray;
@@ -60,6 +60,7 @@ internal sealed class OverlayForm : Form
     private bool _resizing;
     private int _resizeStartX;     // 押したときのカーソルの X（画面座標）
     private int _resizeStartChars; // 押したときの文字数
+    private int _resizeShownChars; // 押したときに見えている幅の文字数
     private long _edgeLastMs = long.MinValue / 2; // 右端の枠を前に押した時刻（ダブルクリックで既定の幅に戻す）
     private Point _edgeLastPos;
 
@@ -184,6 +185,7 @@ internal sealed class OverlayForm : Form
         _mode = OverlayMode.Parse(settings.DisplayMode);
         _hoverDelayMs = settings.HoverDelayMs;
         _hoverExpand = settings.HoverExpand;
+        InitTimer(settings);
         _hoverTimer.Tick += (_, _) => TrackHover();
         _slideTimer.Interval = (int)Math.Round(settings.PreviewIntervalSec * 1000);
         _playlist.StopAtLast = settings.PreviewStopAtLast;
@@ -277,6 +279,7 @@ internal sealed class OverlayForm : Form
 
         // 時刻は一番上に置く（ほかの行の値が変わっても、時刻の位置が動かないように）
         Add(OverlayRows.Clock, ClockRow(DateTime.Now));
+        Add(OverlayRows.Timer, TimerRow()); // 時刻のすぐ下
 
         if (build.HasFlag(OverlayRows.Queue))
         {
@@ -470,7 +473,7 @@ internal sealed class OverlayForm : Form
     }
 
     /// <summary>時刻の行を出す可能性があるか（最小表示で広げたときに足す行も含める）。</summary>
-    private bool ClockWanted =>
+    private bool ClockWanted => _mode != DisplayMode.TimerOnly &&
         (OverlayRowSet.Effective(_selected) | OverlayMode.MainRows(_mode, _selected, _clockInCompact)).HasFlag(OverlayRows.Clock);
 
     private void UpdateClockTimer()
@@ -801,7 +804,14 @@ internal sealed class OverlayForm : Form
     /// 今描く行。上へ広げたときは、足す行を上に、最小表示の行（CPU・MEM）を下に置く。
     /// 最小表示の行が元の位置から動かないので、乗せているマウスの下の表示が変わらない。
     /// </summary>
-    private Row[] BaseRows => !_expanded ? _rows : _expandUp ? [.. _extraRows, .. _rows] : [.. _rows, .. _extraRows];
+    private Row[] BaseRows => !_expanded ? _rows : _expandUp ? ExpandedUpRows() : [.. _rows, .. _extraRows];
+
+    // タイマーの行があるときは、時刻とタイマーを一番上に保ち、足す行は CPU・MEM との間に入れる
+    private Row[] ExpandedUpRows()
+    {
+        int head = Array.FindIndex(_rows, r => r.Kind == OverlayRows.Timer) + 1;
+        return [.. _rows[..head], .. _extraRows, .. _rows[head..]];
+    }
 
     /// <summary>今描く行。メモ欄のボタン用の行を足すときは、メモ欄の側（上か下）に空の行を足す。</summary>
     private Row[] CurrentRows
@@ -840,6 +850,7 @@ internal sealed class OverlayForm : Form
     private Size SizeFor(int rowsHeight, bool preview)
     {
         int textWidth = TextRenderer.MeasureText(new string('0', _widthChars), _font).Width;
+        textWidth = Math.Max(textWidth, TimerMinWidth()); // タイマーの行があるときは、時間とボタンが重ならない幅を確保する
         int height = rowsHeight + Pad * 2 - (int)Math.Round(2 * _scale);
         if (preview)
         {
@@ -852,7 +863,7 @@ internal sealed class OverlayForm : Form
     /// <summary>_built から、本体の行と、広げたとき足す行を選び直す。</summary>
     private void RefreshRowSets()
     {
-        var main = OverlayMode.MainRows(_mode, _selected, _clockInCompact);
+        var main = OverlayMode.MainRows(_mode, _selected, _clockInCompact, _timerShown);
         var extra = OverlayRowSet.Effective(_selected) & ~OverlayMode.CompactRowsFor(_clockInCompact);
         _rows = [.. _built.Where(r => main.HasFlag(r.Kind))];
         _extraRows = _mode == DisplayMode.Compact ? [.. _built.Where(r => extra.HasFlag(r.Kind))] : [];
@@ -923,6 +934,12 @@ internal sealed class OverlayForm : Form
             Collapse();
         }
 
+        if (!Visible)
+        {
+            CancelTimerPress();
+        }
+
+        UpdateAlertTimer(); // 隠している間は明滅を描かない
         UpdateClockTimer(); // 隠している間は時刻を描き直さない
         RebuildClockRow();
         Render(); // 非表示の間は描画していないので、表示した時に最新の状態を描く
@@ -1031,6 +1048,12 @@ internal sealed class OverlayForm : Form
             var row = rows[i];
             var rect = new Rectangle(pad, y, barW, HeightOf(row) - gap);
             y += HeightOf(row);
+            if (row.Kind == OverlayRows.Timer)
+            {
+                DrawTimerBar(g, rect, row, alpha, styled, cyber, track);
+                continue;
+            }
+
             if (row.BarKey is string key)
             {
                 double f = _bars.Get(key);
@@ -1049,6 +1072,8 @@ internal sealed class OverlayForm : Form
             }
         }
 
+        DrawAlertTint(g, size, styled, pad); // 背景とバーの上、文字の下に重ねる（文字は読めるまま）
+
         // 文字は SourceOver で重ねる。GDI（TextRenderer）は α値を壊すので、GDI+ の DrawString を使う
         g.CompositingMode = CompositingMode.SourceOver;
         g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
@@ -1064,6 +1089,12 @@ internal sealed class OverlayForm : Form
             var row = rows[i];
             var rect = new RectangleF(pad + gap * 2, y, barW - gap * 2, HeightOf(row) - gap);
             y += HeightOf(row);
+            if (row.Kind == OverlayRows.Timer)
+            {
+                DrawTimerRow(g, row, new Rectangle(pad, (int)rect.Top, barW, (int)rect.Height));
+                continue;
+            }
+
             Color ink = row.TextColor;
             if (styled && (ink == Normal || ink == Color.LightSkyBlue))
                 ink = row.GradientBar ? Color.Gold : Color.White;
@@ -1336,9 +1367,9 @@ internal sealed class OverlayForm : Form
         }
 
         var row = _memoAbove ? rows[0] : rows[^1];
-        if (row.Big)
+        if (row.Big || row.Kind == OverlayRows.Timer)
         {
-            _memoOwnRow = true; // 大きな文字の行にはボタンを重ねない
+            _memoOwnRow = true; // 大きな文字の行・タイマーの行にはボタンを重ねない
             return;
         }
 
@@ -1408,11 +1439,14 @@ internal sealed class OverlayForm : Form
         base.OnMouseMove(e);
         if (_resizing)
         {
-            ResizeTo(OverlayWidth.Drag(_resizeStartChars, Cursor.Position.X - _resizeStartX, CharWidth));
+            // タイマーの行で保存値より広く出しているときは、見えている幅からドラッグする。動かさなければ保存値のまま
+            int chars = OverlayWidth.Drag(_resizeShownChars, Cursor.Position.X - _resizeStartX, CharWidth);
+            ResizeTo(chars == _resizeShownChars ? _resizeStartChars : chars);
             return;
         }
 
         SetHotButton(HitMemoButton(e.Location));
+        SetHotTimerButton(HitTimerButton(e.Location));
         // 右端の枠に乗せたら左右の矢印にして、掴めることを示す
         Cursor = OnRightEdge(e.Location) ? Cursors.SizeWE : Cursors.Default;
     }
@@ -1420,6 +1454,11 @@ internal sealed class OverlayForm : Form
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        if (e.Button == MouseButtons.Left)
+        {
+            ReleaseTimerButton(e.Location);
+        }
+
         EndResize();
     }
 
@@ -1427,6 +1466,11 @@ internal sealed class OverlayForm : Form
     protected override void OnMouseCaptureChanged(EventArgs e)
     {
         base.OnMouseCaptureChanged(e);
+        if (MouseButtons.HasFlag(MouseButtons.Left))
+        {
+            CancelTimerPress(); // 押したままキャプチャを失った（離した場合は OnMouseUp で扱う）
+        }
+
         EndResize();
     }
 
@@ -1465,6 +1509,7 @@ internal sealed class OverlayForm : Form
         _resizing = true;
         _resizeStartX = pos.X;
         _resizeStartChars = _widthChars;
+        _resizeShownChars = Math.Max(_widthChars, Math.Min(OverlayWidth.MaxChars, (int)Math.Ceiling((ClientSize.Width - Pad * 2) / CharWidth - 0.5)));
         Capture = true;
         Cursor = Cursors.SizeWE;
         Render(); // 掴んでいる間は右端を光らせる
@@ -1540,6 +1585,7 @@ internal sealed class OverlayForm : Form
     {
         base.OnMouseLeave(e);
         SetHotButton(-1);
+        SetHotTimerButton(-1);
     }
 
     private void SetHotButton(int index)
@@ -1776,6 +1822,19 @@ internal sealed class OverlayForm : Form
             return;
         }
 
+        // 通知の解除。解除のクリックは、ダブルクリック・トリプルクリックに数えない（ボタンの上なら、ボタンも効かせる）
+        bool dismissed = DismissAlert();
+        if (dismissed)
+        {
+            _clicks.Reset();
+        }
+
+        if (HitTimerButton(e.Location) is int button and >= 0)
+        {
+            PressTimerButton((TimerButton)button);
+            return;
+        }
+
         if (HitMemoButton(e.Location) is int hit and >= 0 && _memoButtons is { } buttons)
         {
             // メモ欄のボタン。ドラッグ・ダブルクリックの数には入れない
@@ -1795,7 +1854,7 @@ internal sealed class OverlayForm : Form
         }
 
         Collapse(); // ドラッグは元の大きさで行う（離した後、乗せたままなら広げ直す）
-        int clicks = _clicks.Press(_clock.ElapsedMilliseconds, Cursor.Position, SystemInformation.DoubleClickTime,
+        int clicks = dismissed ? 0 : _clicks.Press(_clock.ElapsedMilliseconds, Cursor.Position, SystemInformation.DoubleClickTime,
             SystemInformation.DoubleClickSize);
         if (clicks == 2)
         {
@@ -1912,6 +1971,11 @@ internal sealed class OverlayForm : Form
             return;
         }
 
+        if (_press is not null)
+        {
+            return; // タイマーのボタンを押している間は、広げも戻しもしない（ボタンが動かないように）
+        }
+
         if (_resizing)
         {
             _hoverClock.Restart(); // 幅を変えている間は、カーソルが窓の外へ出ても広げも戻しもしない
@@ -1936,6 +2000,12 @@ internal sealed class OverlayForm : Form
 
         if (!_expanded && CanExpand && _hoverClock.ElapsedMilliseconds >= _hoverDelayMs)
         {
+            if (WouldMoveTimerRow(cursor))
+            {
+                _hoverClock.Restart(); // タイマーの行に乗せている間は、上へは広げない（ボタンが逃げないように）
+                return;
+            }
+
             _compactBounds = Bounds;
             _expanded = true;
             _previewDirty = true;
@@ -1985,6 +2055,7 @@ internal sealed class OverlayForm : Form
             _font.Dispose();
             _bigFont.Dispose();
             _clockTimer.Dispose();
+            DisposeTimerResources();
         }
 
         base.Dispose(disposing);
