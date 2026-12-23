@@ -103,7 +103,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _countdownTick.Tick += (_, _) => TickCountdown();
         _timerSoundTick.Tick += (_, _) => NotificationSound.PlayTimerRepeat(_settings.SoundTimerDone);
         _showTimerItem = new ToolStripMenuItem("タイマーを表示", null, (_, _) => ToggleTimer());
-        _timerLargeItem = new ToolStripMenuItem("タイマーを大きく表示（2 倍の文字）", null, (_, _) => ToggleTimerLarge());
+        _timerLargeItem = new ToolStripMenuItem("　タイマーを大きく表示（2 倍の文字）", null, (_, _) => ToggleTimerLarge());
         rowsMenu.DropDownItems.Insert(rowsMenu.DropDownItems.IndexOf(clockLargeItem) + 1, _showTimerItem);
         rowsMenu.DropDownItems.Insert(rowsMenu.DropDownItems.IndexOf(_showTimerItem) + 1, _timerLargeItem);
         rowsMenu.DropDownOpening += (_, _) => UpdateTimerItems();
