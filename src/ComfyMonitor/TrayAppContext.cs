@@ -7,7 +7,7 @@ namespace ComfyMonitor;
 /// <summary>
 /// アプリ全体のまとめ役。UI スレッド上の WinForms Timer で定期取得し、トレイとオーバーレイを更新する。
 /// </summary>
-internal sealed class TrayAppContext : ApplicationContext
+internal sealed partial class TrayAppContext : ApplicationContext
 {
     private readonly AppSettings _settings;
     private ComfyClient _comfy;      // settings.json で Host/Port が変わったら作り直す
@@ -99,11 +99,22 @@ internal sealed class TrayAppContext : ApplicationContext
             }
         };
 
+        _countdown = new CountdownTimer(TimeSpan.FromSeconds(settings.TimerSeconds));
+        _countdownTick.Tick += (_, _) => TickCountdown();
+        _showTimerItem = new ToolStripMenuItem("タイマーを表示", null, (_, _) => ToggleTimer());
+        _timerLargeItem = new ToolStripMenuItem("タイマーを大きく表示（2 倍の文字）", null, (_, _) => ToggleTimerLarge());
+        var quickMenu = new ToolStripMenuItem("簡易タイマー");
+        foreach (int min in QuickTimerMinutes)
+        {
+            quickMenu.DropDownItems.Add(new ToolStripMenuItem($"{min} 分", null, (_, _) => StartQuickTimer(min)));
+        }
+
         var modeMenu = new ToolStripMenuItem("表示モード");
         foreach (var (mode, label) in new[]
                  {
                      (DisplayMode.Compact, "最小表示（CPU・MEM）"),
                      (DisplayMode.Selected, "選択項目表示"),
+                     (DisplayMode.TimerOnly, "タイマーフォーカス"),
                  })
         {
             var item = new ToolStripMenuItem(label, null, (_, _) => SetDisplayMode(mode))
@@ -141,6 +152,9 @@ internal sealed class TrayAppContext : ApplicationContext
         menu.Items.Add(_overlayItem);
         menu.Items.Add(_memoItem);
         menu.Items.Add(modeMenu);
+        menu.Items.Add(_showTimerItem);
+        menu.Items.Add(_timerLargeItem);
+        menu.Items.Add(quickMenu);
         var themes = new ToolStripMenuItem("オーバーレイのテーマ");
         foreach (var (theme, label) in new[]
                  {
@@ -179,7 +193,9 @@ internal sealed class TrayAppContext : ApplicationContext
         soundMenu.DropDownItems.Add(BuildSoundMenu("キュー完了", () => _settings.SoundQueueDone, v => _settings.SoundQueueDone = v));
         soundMenu.DropDownItems.Add(BuildSoundMenu("GPU 冷却完了", () => _settings.SoundCoolDown, v => _settings.SoundCoolDown = v));
         soundMenu.DropDownItems.Add(BuildSoundMenu("冷却完了の再通知", () => _settings.SoundCoolDownRemind, v => _settings.SoundCoolDownRemind = v));
+        soundMenu.DropDownItems.Add(BuildSoundMenu("タイマー完了", () => _settings.SoundTimerDone, v => _settings.SoundTimerDone = v));
         menu.Items.Add(soundMenu);
+        menu.Items.Add(BuildVisualAlertMenu());
         _memoConfirmItem = new ToolStripMenuItem("メモの全消去を確認する", null, (_, _) => ToggleMemoConfirm())
         {
             Checked = settings.ConfirmMemoClear,
@@ -196,7 +212,11 @@ internal sealed class TrayAppContext : ApplicationContext
             _exitReason = "メニューの「終了」";
             ExitThread();
         });
-        menu.Opening += (_, _) => _startupItem.Checked = SafeIsStartupEnabled();
+        menu.Opening += (_, _) =>
+        {
+            _startupItem.Checked = SafeIsStartupEnabled();
+            UpdateTimerItems();
+        };
 
         _tray = new NotifyIcon
         {
@@ -226,7 +246,9 @@ internal sealed class TrayAppContext : ApplicationContext
             _settings.Save();
             _memo?.SetOpacity(o); // メモ欄もオーバーレイと同じ透過度にする
         };
-        _overlay.DisplayModeToggleRequested += (_, _) => SetDisplayMode(OverlayMode.Toggle(_settings.GetMode()));
+        _overlay.DisplayModeToggleRequested += (_, _) => SetDisplayMode(_settings.GetMode() == DisplayMode.TimerOnly
+            ? OverlayMode.Parse(_settings.FocusReturnMode)
+            : OverlayMode.Toggle(_settings.GetMode()));
         _overlay.MemoToggleRequested += (_, _) => ToggleMemo();
         _memo = new MemoForm(_overlay, settings.MemoHeight, settings.OverlayOpacity, settings.OverlayScale) { ConfirmClear = settings.ConfirmMemoClear };
         _memo.SetTheme(settings.GetTheme());
@@ -237,6 +259,7 @@ internal sealed class TrayAppContext : ApplicationContext
         };
         _memo.VisibleChanged += (_, _) => _memoItem.Checked = _memo.Visible;
         _overlay.SetHoverCompanion(_memo);
+        _overlay.TimerButtonPressed += (_, e) => OnTimerButton(e.Button, e.Steps);
         _overlay.WidthCommitted += (_, chars) =>
         {
             _settings.OverlayWidthChars = chars;
@@ -248,6 +271,7 @@ internal sealed class TrayAppContext : ApplicationContext
             _memo?.SetScale(s); // メモ欄の文字もオーバーレイと同じ倍率にする
             _settings.Save();
         };
+        PushTimerView();
         _overlay.UpdateView(null, null, null, _gpu.Read(), settings.TempWarnC,
             settings.NotifyOnCoolDown ? settings.CoolDownTempC : null, false, DateTimeOffset.Now,
             _sys.Read(), settings.GetVisibleRows());
@@ -349,6 +373,7 @@ internal sealed class TrayAppContext : ApplicationContext
             }
 
             Notify(done, cooled);
+            PulseFor(done, cooled, remind is not null);
             if (remind is TimeSpan sinceCooled)
             {
                 NotifyCoolDownRemind(sinceCooled, gpu?.TempC);
@@ -730,6 +755,11 @@ internal sealed class TrayAppContext : ApplicationContext
     {
         if (_settings.GetMode() != mode)
         {
+            if (mode == DisplayMode.TimerOnly)
+            {
+                _settings.FocusReturnMode = _settings.GetMode().ToString();
+            }
+
             _settings.SetMode(mode);
             _settings.Save();
             AppLog.Write($"overlay: 表示モード {mode}");
@@ -880,6 +910,7 @@ internal sealed class TrayAppContext : ApplicationContext
 
         _overlay.SetHoverDelay(_settings.HoverDelayMs);
         _overlay.SetHoverExpand(_settings.HoverExpand);
+        ApplyTimerSettings(old);
         _memo.SetPreferredHeight(_settings.MemoHeight);
         _memo.SetOpacity(_settings.OverlayOpacity);
         _memo.SetScale(_settings.OverlayScale);
@@ -1095,6 +1126,7 @@ internal sealed class TrayAppContext : ApplicationContext
             ? $"exit requested: {_exitReason}"
             : $"exit requested: 理由不明 ({LifecycleLog.CallerSummary(1)})");
         _timer.Stop();
+        _countdownTick.Dispose();
         _settingsWatcher.Dispose();
         _shutdown.Cancel();
         _tray.Visible = false; // 先に消さないとトレイに残骸が残る

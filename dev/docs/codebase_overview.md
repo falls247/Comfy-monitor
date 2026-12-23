@@ -37,6 +37,10 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `OverlayForm.cs` | 枠なし・最前面のウィンドウ。`Render` でテーマに応じて行と枠を描画し、使用率の背景バー（`BarAnimator` で滑らかに動かす）、画像プレビューのスライド表示、温度の警告色、Ctrl+ホイールでの拡大縮小を扱う。一番上の時刻の行（`ClockText` / `ClockParts` / `ClockColor` でテーマごとの書式と色、`ClockLarge` なら大きな文字の行＝`Row.Big`。高さは数字の実寸＋余白の `_bigRowHeight`）を `_clockTimer` で毎秒描き直す |
 | `ComfyClient.cs` | `GET /prompt`、`GET /history?max_items=1`、`GET /view`（画像）を呼ぶ。失敗したら null を返す |
 | `Thumbnail.cs` | プレビュー用の縮小画像の生成（`Create`）と、枠に収めるサイズの計算（`Fit`） |
+| `CountdownTimer.cs` | タイマーの状態（`CountdownTimer`：経過時刻から残りを計算。完了は 1 回だけ）、長押し（`HoldRepeat`）、ボタンの配置（`TimerLayout`）。UI 非依存 |
+| `VisualAlert.cs` | パルス・フラッシュの波形（`AlertWave`）と状態（`VisualAlert`：原因ごとに持ち、フラッシュ優先）。UI 非依存 |
+| `OverlayForm.Timer.cs` | `OverlayForm` のタイマー行の描画・ボタン操作と、明滅の描画（`_alertTimer`） |
+| `TrayAppContext.Timer.cs` | タイマーの計測（`_countdownTick`）、完了の通知、簡易タイマー・視覚通知のメニュー |
 | `PreviewPlaylist.cs` | スライドする画像の並びと位置。削除された画像を参照で 1 枚ずつ外せる。`StopAtLast` で一巡後に最後の画像で止める（UI 非依存） |
 | `LayeredWindow.cs` | `UpdateLayeredWindow` のラッパー。ピクセルごとのα値でオーバーレイを画面に出す |
 | `OverlayWidth.cs` | 横幅の計算。文字数で持つ（`OverlayWidthChars`、0 は既定の 30 文字）。補正（`Normalize` / `Effective`）、ドラッグの移動量から文字数（`Drag`）、右端の枠か（`IsRightEdge`）（UI 非依存） |
@@ -72,6 +76,9 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 6. `OverlayForm.UpdateView`、`SetTrayIcon`、`_tray.Text` を更新する。`UpdateView` はバーの目標値を `BarAnimator.SetTarget` に渡し、差があれば `_animTimer`（16ms）を動かす。値が収まると `_animTimer` は止まる。
 7. プレビューが ON で、`_lastRun.PromptId` が `_previewPromptId` と違えば、`LoadPreviewAsync` を待たずに開始する。`/view` から取った画像を `Thumbnail.Create` で長辺 768px に縮小し、`PreviewItem` にまとめて `OverlayForm.SetPreviewImages` に渡す（所有権も移る）。取れなかった画像（削除済みなど）は飛ばす。`_slideTimer` は `PreviewIntervalSec` ごとに `AdvanceSlideAsync` を呼ぶ。次に出す画像を `ComfyClient.ImageExistsAsync`（`HEAD /view`）で確かめ、404 なら `PreviewPlaylist.Remove` で外して次を確かめる。1 枚だけのときも、存在確認のためにタイマーを回す。「最終画像で停止」（`PreviewStopAtLast` → `PreviewPlaylist.StopAtLast`）が ON なら、最後の画像で `Next` が今の画像自身を返すので、タイマーは止めずに存在確認だけを続ける。
 
+8. タイマーはポーリングと独立。動いている間だけ `_countdownTick`（50ms）が `TickCountdown` → `CountdownTimer.Poll`（完了なら `NotifyTimerDone`）→ `PushTimerView` → `OverlayForm.SetTimerView` / `SetCountdownWarning`。時計は `Environment.TickCount64`（スリープ中も進む）。ボタンは `OverlayForm.TimerButtonPressed` → `OnTimerButton`。
+9. 視覚通知は `OverlayForm` が持つ `VisualAlert`。`AlertTimerCompleted` / `AlertExternal`（`PulseFor` から）/ `SetCountdownWarning` で始め、本体の左クリック（`DismissAlert`）で解除する。出している間かつ表示中だけ `_alertTimer`（30ms）で `Render` し、`DrawAlertTint` が背景とバーの上・文字の下に色を重ねる。
+
 ## 5. スレッド規約
 - 処理はすべて UI スレッドで動く（`System.Windows.Forms.Timer` と、await 後に UI のコンテキストへ戻る仕組み）。`ComfyClient` の中だけが `ConfigureAwait(false)` で、呼び出し側は UI のコンテキストに戻る。
 - `_polling` フラグで、前の取得が終わる前に次が始まらないようにしている。HTTP のタイムアウトは 5 秒。
@@ -94,6 +101,9 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | 更新間隔の候補を変える | `TrayAppContext.PollChoicesSec` / `SlideChoicesSec` | 候補にない値も settings.json で指定できる |
 | 時刻の書式・色を変える | `OverlayForm.ClockParts` / `ClockText` / `ClockColor` / `ClockDateColor`（サイバーパンクの日付だけ Cyan。通常の行は `DrawTinted` で日付の部分だけ塗り分け、省略するときは 1 色）→ 大きく出す行は `ClockRow` と `DrawRows`（`Big` の行）・`UpdateBigRowHeight` | 通常の行は 30 文字（`RowChars`）に収める。大きな文字（`BigFontRatio` 2 倍）は、時分秒と日付を合わせて行の幅に収める。`Clock_MapsToShowClockAndFormatsPerTheme` を直す |
 | 横幅の範囲・掴める枠を変える | `OverlayWidth`（範囲・`Drag`・`IsRightEdge`）→ `OverlayForm.GripWidth` / `PressRightEdge` / `EndResize` / `DrawResizeGrip` | `OverlayWidthTests` を直す。幅は文字数で保存する（拡大率・DPI が変わっても同じ見た目の幅に） |
+| タイマーの動きを変える | `CountdownTimer` → `TrayAppContext.Timer.cs`（`OnTimerButton` / `PushTimerView`）→ `OverlayForm.Timer.cs` | `CountdownTimerTests` を直す。残りはティックで引かず、経過時刻から計算する |
+| 明滅の波形・色を変える | `AlertWave` → `OverlayForm.DrawAlertTint` | `VisualAlertTests` を直す。1 秒に 3 回を超えない |
+| 通知にパルスを足す | `AppSettings` → `TrayAppContext.PulseFor` / `BuildVisualAlertMenu` | 元の通知が無効ならパルスも出さない。同時に起きても 1 つ |
 | ETA の推定方法を変える（例：直近 N 件の平均にする） | `EtaEstimator.Update` | `EtaEstimatorTests` を直す |
 | バーの追従速度を変える | `BarAnimator.TimeConstantFor` | `BarAnimatorTests` を直す |
 | プレビューの対象画像を変える | `HistoryParser.ParseImages` | `PreviewTests` を直す |
@@ -110,6 +120,8 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 ## 7. テスト対応表
 | テスト | 守っている仕様 |
 |---|---|
+| `CountdownTimerTests` | 経過時刻からの計算（大きく飛んでも完了は 1 回）、超過の表示、一時停止、時間の繰り上がりと下限、色の区分、長押しの間隔と量、ボタンの配置、表示モードとタイマー行 |
+| `VisualAlertTests` | パルス 1 秒・フラッシュ 0.5 秒の波形、フラッシュ優先、解除、タイマー由来だけの取り消し、無効化 |
 | `HistoryParserTests` | 成功・エラーのときの処理時間、空や壊れた JSON は null |
 | `QueueTrackerTests` | 途中で一時的にタイムアウトしても通知を取りこぼさない。流し切ったとき 1 回だけ通知する。再接続して 0 のときは通知しない |
 | `OverlayColorTests` | 温度の警告色、サイバーパンクの四隅の透過、SF枠の左右の装飾（内側の二重線・四隅のブラケット・辺中央の太線）の対称性。本体とメモ欄は `ThemePadding` と `FramePath` を共有する。標準以外は高さ調整用パネルを隠し、メモ欄の外側寄りの枠内でドラッグを受ける |
@@ -204,6 +216,13 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - 更新間隔とプレビューの切替間隔（「最終画像で停止」を含む）はトレイメニューから変えられ、すぐに反映されて保存される。settings.json を直接編集した場合も、保存するとすぐに反映される。拡大率は settings.json の `OverlayScale` に保存する。
 - 自動起動は、HKCU の Run キーに `"<exe>" --startup` を登録する。`--startup` 付きでも、手動の起動と同じく保存済みの `OverlayVisible` に従ってオーバーレイを出す。以前は `--startup` のときに出さなかったため、「Windows 起動時に開始」にしてもサインイン後にトレイに入るだけで画面に出なかった（Issue #30）。サインイン直後はモニターや解像度がまだ揃っていないことがあり、そのまま `KeepOnScreen` が寄せた位置を保存すると、タスクバーの上に置いていた位置が失われる。そこで `--startup` のときは `OverlayForm.HoldSavedLocation` を `Show` の前に呼び、`StartupHoldDuration`（2 分）の間は寄せた位置を保存しない。画面構成が変わって（`OnDisplayChanged`）保存位置が画面内に入れば、そこへ戻す（判定は `HeldLocationToRestore`。画面全体で見るのでタスクバーの上も画面内）。ドラッグ・表示モードの切り替えなどユーザーが位置を決めたら（`CommitLocation`）保留をやめる。自動起動で立ち上げたかと表示した位置は `overlay: 自動起動で表示…` とログに書く。古い版で登録した引数なしの値は、起動時に `RefreshIfEnabled` が書き直す。exe を移動したら登録し直す（メニューの項目をいったんオフにしてからオンにする）。
 - プレビュー画像は、ユーザーがすぐ削除することを前提にしている。縮小してメモリに持つのでファイルはロックしない。削除した画像は、遅くとも次の切り替えのとき（`PreviewIntervalSec` 以内）にスライドから外れる。ComfyUI に接続できないときは `ImageExistsAsync` が null を返し、画像は外さない（再起動しただけでプレビューが空にならないように）。
+
+- タイマーの行のボタンは、`OnMouseDown` でメモ欄のボタン・右端の枠・窓の移動より前に判定する。`ClickCounter` に数えず、ドラッグもしない。+ / - は離したとき（ボタンの上で）1、長押しは 0.5 秒ごとに M±5・S±10 で、繰り返した後の離しでは足さない。キャプチャを失ったら取り消すが、離したことによるキャプチャ解除と区別するため、左ボタンが押されたままのときだけ取り消す。
+- 通知の解除のクリックは、ダブルクリック・トリプルクリックに数えない（ボタンの上なら、ボタンも効く）。残り 3 秒のパルスは解除すると同じ回は出し直さないが、0 秒のフラッシュは必ず出る。
+- タイマーの行があるときは、`TimerMinWidth` で窓の幅を確保する（時間の文字は「-0:00:00」の 8 文字分を固定で取り、超過や時の桁で幅が変わらないように）。保存している `OverlayWidthChars` は変えない。幅が変わる切り替えは `AnchorResize` が、画面の右半分なら右端をそろえる。右端のドラッグは見えている幅から数え、動かさなければ保存値のまま。
+- 最小表示で上へ広げるとき、タイマーの行があると `[時刻, タイマー, 足す行, CPU, MEM]` の順にする（タイマーは時刻の直下を保つ）。そのままだとタイマーの行が上へ逃げるので、タイマーの行に乗せている間は上へは広げない（`WouldMoveTimerRow`）。
+- タイマーの計測中の状態は保存しない。保存するのは最後に設定した時間（`TimerSeconds`）だけ。
+- 開発中の exe は Avast の CyberCapture が最初の起動で 1〜2 分スキャンする。その間はサンドボックスで動き、ログや設定が書かれない。スキャンが終わってから確かめる。
 
 ## 9. 調べ方
 - API を直接見る：`curl http://127.0.0.1:8188/prompt`、`curl "http://127.0.0.1:8188/history?max_items=1"`

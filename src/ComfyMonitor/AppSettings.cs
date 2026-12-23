@@ -29,6 +29,15 @@ internal sealed class AppSettings
     public double OverlayScale { get; set; } = 1.0;
     // 表示モード（"Selected"＝選択項目表示、"Compact"＝最小表示：CPU・MEM だけ）。オーバーレイのダブルクリックかメニューで切り替える
     public string DisplayMode { get; set; } = nameof(ComfyMonitor.DisplayMode.Selected);
+    // タイマーフォーカスから戻る先（ダブルクリック）
+    public string FocusReturnMode { get; set; } = nameof(ComfyMonitor.DisplayMode.Selected);
+    public bool ShowTimer { get; set; } = false; // タイマーの行（メニューの「タイマーを表示」）
+    public bool TimerLarge { get; set; } = false; // タイマーの行を倍の高さ（大きな数字）にする
+    public int TimerSeconds { get; set; } = 300; // 最後に設定したタイマーの時間（秒）。リセットで戻る先
+    public bool VisualAlerts { get; set; } = true; // 視覚通知（パルス・フラッシュ）を使う
+    public bool PulseOnQueueDone { get; set; } = false; // キュー完了の通知でオーバーレイをパルスさせる
+    public bool PulseOnCoolDown { get; set; } = false;
+    public bool PulseOnCoolDownRemind { get; set; } = false;
     public int HoverDelayMs { get; set; } = 500; // 最小表示中にマウスを乗せてから、オーバーレイを広げてほかの選択項目を足すまで
     public bool HoverExpand { get; set; } = true; // 最小表示中にマウスを乗せたら広げるか。false なら最小表示のまま
     public bool NotifyOnQueueDone { get; set; } = true;
@@ -38,6 +47,7 @@ internal sealed class AppSettings
     public string SoundQueueDone { get; set; } = "";
     public string SoundCoolDown { get; set; } = "";
     public string SoundCoolDownRemind { get; set; } = "";
+    public string SoundTimerDone { get; set; } = "";
     public int CoolDownRemindMin { get; set; } = 0; // 冷却完了の通知から、キューが空のままこの分数が過ぎたらもう一度通知する。0 は再通知しない
     // オーバーレイに出す行（メニューの「表示する項目」）。全部 false にすると ComfyUI の行だけ出す
     // オーバーレイの横幅（等幅の文字数）。右端の枠のドラッグで変わり、枠のダブルクリックで 0（既定の 30 文字）に戻る
@@ -102,6 +112,10 @@ internal sealed class AppSettings
         Theme = GetTheme().ToString();
         OverlayScale = OverlayForm.ClampScale(OverlayScale);
         DisplayMode = OverlayMode.Parse(DisplayMode).ToString();
+        var back = OverlayMode.Parse(FocusReturnMode);
+        FocusReturnMode = (back == ComfyMonitor.DisplayMode.TimerOnly ? ComfyMonitor.DisplayMode.Selected : back).ToString();
+        TimerSeconds = Math.Clamp(TimerSeconds, 0, (int)CountdownTimer.MaxSetTime.TotalSeconds);
+        SoundTimerDone = SoundTimerDone?.Trim() ?? "";
         HoverDelayMs = Math.Clamp(HoverDelayMs, 0, 10_000);
         ShowDisks = ShowDisks?.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct().ToArray() ?? [];
         NetworkAdapter = NetworkAdapter?.Trim() ?? "";

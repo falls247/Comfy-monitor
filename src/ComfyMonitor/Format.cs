@@ -20,6 +20,22 @@ internal static class Format
         return sec >= 3600 ? $"{sec / 3600}:{sec / 60 % 60:00}:{sec % 60:00}" : $"{sec / 60}:{sec % 60:00}";
     }
 
+    /// <summary>
+    /// タイマー行の時間。残りは <see cref="Countdown"/> と同じ秒の切り上げで分を 2 桁にする（05:00、1:00:00）。
+    /// 超過は秒の切り捨てで「-00:01」「-01:23」。
+    /// </summary>
+    public static string TimerTime(TimeSpan remaining)
+    {
+        long over = (long)Math.Floor(Math.Max(0, -remaining.TotalSeconds));
+        string s = Countdown(over > 0 ? TimeSpan.FromSeconds(over) : remaining);
+        if (s.Length == 4)
+        {
+            s = "0" + s;
+        }
+
+        return over > 0 ? "-" + s : s;
+    }
+
     /// <summary>冷却完了の再通知までの残り。秒は切り上げ（0 秒になる前に通知が出る）。例：2min05sec、0min01sec</summary>
     public static string RemindIn(TimeSpan t)
     {

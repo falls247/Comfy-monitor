@@ -1386,3 +1386,173 @@ public class OverlayWidthTests
         Assert.False(OverlayWidth.IsRightEdge(200, 200, 6)); // 窓の外
     }
 }
+public class CountdownTimerTests
+{
+    private static CountdownTimer Seconds(int s) => new(TimeSpan.FromSeconds(s));
+
+    [Fact]
+    public void CountsFromElapsedTime_CompletesOnce_AndKeepsCountingOver()
+    {
+        var t = Seconds(60);
+        t.Start(1000);
+        Assert.False(t.Poll(60_999));
+        Assert.True(t.Poll(3_601_000)); // スリープで大きく飛んでも 1 回
+        Assert.False(t.Poll(3_700_000));
+        Assert.Equal("-59:00", Format.TimerTime(t.Remaining(3_601_000)));
+        Assert.Equal(0, t.Fraction(3_601_000));
+
+        t.Reset();
+        Assert.False(t.IsRunning);
+        Assert.Equal(TimeSpan.FromSeconds(60), t.Remaining(9_999_999));
+    }
+
+    [Fact]
+    public void PauseResume_KeepsElapsed_AndZeroCannotStart()
+    {
+        var t = Seconds(10);
+        t.Start(0);
+        t.Pause(4000);
+        t.Start(100_000);
+        Assert.Equal(TimeSpan.FromSeconds(4), t.Remaining(102_000));
+        Assert.False(t.Adjust(1, 102_000)); // 動いている間は編集できない
+
+        var zero = Seconds(0);
+        zero.Start(0);
+        Assert.False(zero.IsRunning);
+    }
+
+    [Fact]
+    public void Adjust_CarriesUnits_NeverNegative_AndBecomesResetTarget()
+    {
+        var t = Seconds(3599);
+        t.Unit = TimerUnit.Second;
+        t.Adjust(1, 0);
+        Assert.Equal("1:00:00", Format.TimerTime(t.SetTime));
+        t.Unit = TimerUnit.Minute;
+        t.Adjust(-1, 0);
+        Assert.Equal(TimeSpan.FromSeconds(3540), t.SetTime);
+        t.Unit = TimerUnit.Hour;
+        t.Adjust(-5, 0);
+        Assert.Equal(TimeSpan.Zero, t.SetTime);
+
+        // 一時停止中の編集は、出ている時間を直して新しい設定時間にする
+        t = Seconds(300);
+        t.Start(0);
+        t.Pause(200_500);
+        t.Unit = TimerUnit.Minute;
+        t.Adjust(1, 200_500);
+        t.Reset();
+        Assert.Equal(TimeSpan.FromSeconds(160), t.SetTime);
+    }
+
+    [Theory]
+    [InlineData(600, 61, 0)]
+    [InlineData(600, 60, 1)]
+    [InlineData(600, 3, 2)]
+    [InlineData(20, 3, 2)]
+    [InlineData(600, -5, 2)]
+    [InlineData(0, 0, 0)]
+    public void Tone_RedWinsOverYellow(int set, int remaining, int expected) =>
+        Assert.Equal((TimerTone)expected, CountdownTimer.Tone(TimeSpan.FromSeconds(remaining), TimeSpan.FromSeconds(set)));
+
+    [Fact]
+    public void HoldRepeat_FiresEveryHalfSecond_WithPerUnitStep()
+    {
+        var h = new HoldRepeat(0);
+        Assert.False(h.Poll(499));
+        Assert.False(h.Repeated);
+        Assert.True(h.Poll(500));
+        Assert.False(h.Poll(999));
+        Assert.True(h.Poll(1000));
+        Assert.True(h.Poll(5000)); // 遅れても 1 回だけ
+        Assert.False(h.Poll(5001));
+        Assert.Equal((0, 5, 10), (CountdownTimer.RepeatStep(TimerUnit.Hour),
+            CountdownTimer.RepeatStep(TimerUnit.Minute), CountdownTimer.RepeatStep(TimerUnit.Second)));
+    }
+
+    [Theory]
+    [InlineData(300, "05:00")]
+    [InlineData(0.4, "00:01")]
+    [InlineData(-0.5, "00:00")]
+    [InlineData(-1, "-00:01")]
+    [InlineData(-83, "-01:23")]
+    [InlineData(3723, "1:02:03")]
+    public void TimerTime_Format(double seconds, string expected) =>
+        Assert.Equal(expected, Format.TimerTime(TimeSpan.FromSeconds(seconds)));
+
+    [Fact]
+    public void Layout_ButtonsAlignRight_AndKeepOneRowHeightInTallRow()
+    {
+        var row = new Rectangle(10, 0, 300, 60);
+        var rects = TimerLayout.ButtonRects(row, 20, 1);
+        Assert.Equal(row.Right, rects[^1].Right);
+        Assert.All(rects, r => Assert.Equal((20, 20), (r.Height, r.Top)));
+        Assert.All(rects.Zip(rects.Skip(1)), p => Assert.True(p.First.Right < p.Second.Left));
+    }
+
+    [Fact]
+    public void Modes_TimerRowFollowsSettingAndFocusShowsOnlyTimer()
+    {
+        var selected = OverlayRows.Clock | OverlayRows.Gpu | OverlayRows.Preview;
+        Assert.Equal(selected | OverlayRows.Timer, OverlayMode.MainRows(DisplayMode.Selected, selected, false, true));
+        Assert.Equal(OverlayMode.CompactRows | OverlayRows.Timer, OverlayMode.MainRows(DisplayMode.Compact, selected, false, true));
+        Assert.Equal(OverlayRows.Timer, OverlayMode.MainRows(DisplayMode.TimerOnly, selected));
+        Assert.Equal(DisplayMode.TimerOnly, OverlayMode.Parse("TimerOnly"));
+
+        var s = AppSettings.Parse("""{"DisplayMode":"TimerOnly","FocusReturnMode":"TimerOnly","TimerSeconds":-1}""")!;
+        Assert.Equal((DisplayMode.TimerOnly, "Selected", 0), (s.GetMode(), s.FocusReturnMode, s.TimerSeconds));
+        var d = new AppSettings();
+        Assert.False(d.ShowTimer || d.TimerLarge || d.PulseOnQueueDone || d.PulseOnCoolDown || d.PulseOnCoolDownRemind);
+    }
+}
+
+public class VisualAlertTests
+{
+    [Fact]
+    public void Wave_PulseRisesFastAndFadesSlowly_FlashIsTwicePerSecond()
+    {
+        Assert.Equal(0, AlertWave.Level(AlertKind.Pulse, 0));
+        Assert.Equal(1, AlertWave.Level(AlertKind.Pulse, 90), 3);
+        Assert.True(AlertWave.Level(AlertKind.Pulse, 500) is > 0.1 and < 0.5);
+        Assert.True(AlertWave.Level(AlertKind.Pulse, 999) < 0.01);
+        Assert.Equal(AlertWave.Level(AlertKind.Pulse, 90), AlertWave.Level(AlertKind.Pulse, 1090), 6);
+
+        Assert.Equal(1, AlertWave.Level(AlertKind.Flash, 100));
+        Assert.Equal(0, AlertWave.Level(AlertKind.Flash, 400));
+        Assert.Equal(1, AlertWave.Level(AlertKind.Flash, 600));
+    }
+
+    [Fact]
+    public void FlashWins_DismissClearsAll_AndCompletionStillFlashes()
+    {
+        var a = new VisualAlert();
+        a.External(0);
+        a.SetCountdownWarning(true, 100);
+        Assert.Equal(AlertKind.Pulse, a.Kind);
+        Assert.True(a.Dismiss());
+        Assert.False(a.Dismiss());
+        a.SetCountdownWarning(true, 200); // 解除した警告は出し直さない
+        Assert.Equal(AlertKind.None, a.Kind);
+
+        a.TimerCompleted(3000);
+        a.SetCountdownWarning(false, 3000);
+        a.External(3100);
+        Assert.Equal(AlertKind.Flash, a.Kind);
+        a.ClearTimer(); // タイマーの操作では、ほかの通知は残る
+        Assert.Equal(AlertKind.Pulse, a.Kind);
+    }
+
+    [Fact]
+    public void Disabled_ShowsNothing()
+    {
+        var a = new VisualAlert();
+        a.TimerCompleted(0);
+        a.Enabled = false;
+        a.External(1);
+        a.SetCountdownWarning(true, 2);
+        Assert.Equal(AlertKind.None, a.Kind);
+        a.Enabled = true;
+        a.SetCountdownWarning(false, 3);
+        Assert.Equal(AlertKind.None, a.Kind);
+    }
+}
