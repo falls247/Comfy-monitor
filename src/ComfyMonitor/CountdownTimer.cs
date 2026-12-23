@@ -214,6 +214,14 @@ internal static class TimerLayout
     public static int ButtonsWidth(int buttonHeight, int spacing) => ButtonWidth(buttonHeight) * Count + spacing * (Count - 1);
 
     /// <summary>row の右端に寄せて、上下は中央に置く。<see cref="TimerButton"/> の順。</summary>
+    public static int FitButtonHeight(int rowWidth, int preferredHeight, int spacing)
+    {
+        int available = Math.Max(Count, rowWidth / 2);
+        int height = preferredHeight;
+        while (height > 1 && ButtonsWidth(height, spacing) > available) height--;
+        return height;
+    }
+
     public static Rectangle[] ButtonRects(Rectangle row, int buttonHeight, int spacing)
     {
         int w = ButtonWidth(buttonHeight);

@@ -39,6 +39,7 @@ internal sealed partial class OverlayForm : Form
     private const int RowChars = OverlayWidth.DefaultChars;
     internal const double MinScale = 0.5; // 標準（1.0）の半分。タスクバーの高さに収まるように
     internal const double MaxScale = 3.0;
+    internal const double MaxFocusScale = 9.0;
 
     /// <summary>
     /// 1 行分の表示内容。BarKey が null の行はバーを描かない。バーの長さは _bars が滑らかに追従させる。
@@ -171,7 +172,7 @@ internal sealed partial class OverlayForm : Form
 
         _opacity = ClampOpacity(settings.OverlayOpacity);
         _theme = settings.GetTheme();
-        _scale = ClampScale(settings.OverlayScale);
+        _scale = ClampScale(settings.OverlayScale, OverlayMode.Parse(settings.DisplayMode) == DisplayMode.TimerOnly);
         _tempBarMinC = settings.TempBarMinC;
         _tempBarMaxC = settings.TempBarMaxC;
         _font = MakeFont(_scale);
@@ -586,7 +587,7 @@ internal sealed partial class OverlayForm : Form
         Render();
     }
 
-    public void SetScale(double scale) => ApplyScale(ClampScale(scale), raiseEvent: false);
+    public void SetScale(double scale) => ApplyScale(ClampScale(scale, _mode == DisplayMode.TimerOnly), raiseEvent: false);
 
     public void SetTempBarRange(int minC, int maxC)
     {
@@ -751,14 +752,14 @@ internal sealed partial class OverlayForm : Form
     private static int ToByte(double v) => (int)Math.Round(Math.Clamp(v, 0, 1) * 255);
 
     /// <summary>Ctrl+ホイール 1 ノッチ（120）ごとに 10% ずつ拡大・縮小する。</summary>
-    internal static double NextScale(double current, int wheelDelta)
+    internal static double NextScale(double current, int wheelDelta, bool focus = false)
     {
         double steps = wheelDelta / 120.0;
-        return ClampScale(Math.Round(current * Math.Pow(1.1, steps), 2));
+        return ClampScale(Math.Round(current * Math.Pow(1.1, steps), 2), focus);
     }
 
-    internal static double ClampScale(double s) =>
-        double.IsFinite(s) ? Math.Clamp(s, MinScale, MaxScale) : 1.0;
+    internal static double ClampScale(double s, bool focus = false) =>
+        double.IsFinite(s) ? Math.Clamp(s, MinScale, focus ? MaxFocusScale : MaxScale) : 1.0;
 
     // ---- 描画とレイアウト ----
 
@@ -850,7 +851,6 @@ internal sealed partial class OverlayForm : Form
     private Size SizeFor(int rowsHeight, bool preview)
     {
         int textWidth = TextRenderer.MeasureText(new string('0', _widthChars), _font).Width;
-        textWidth = Math.Max(textWidth, TimerMinWidth()); // タイマーの行があるときは、時間とボタンが重ならない幅を確保する
         int height = rowsHeight + Pad * 2 - (int)Math.Round(2 * _scale);
         if (preview)
         {
@@ -1679,7 +1679,7 @@ internal sealed partial class OverlayForm : Form
             return;
         }
 
-        ApplyScale(NextScale(_scale, e.Delta), raiseEvent: true);
+        ApplyScale(NextScale(_scale, e.Delta, _mode == DisplayMode.TimerOnly), raiseEvent: true);
     }
 
     private void ApplyScale(double next, bool raiseEvent, bool refresh = false)
@@ -1823,6 +1823,7 @@ internal sealed partial class OverlayForm : Form
         }
 
         // 通知の解除。解除のクリックは、ダブルクリック・トリプルクリックに数えない（ボタンの上なら、ボタンも効かせる）
+        if (TimerResetOnClick?.Invoke() == true) return;
         bool dismissed = DismissAlert();
         if (dismissed)
         {
@@ -1891,7 +1892,7 @@ internal sealed partial class OverlayForm : Form
 
     // ---- 表示モードとマウスオーバー ----
 
-    public void SetDisplayMode(DisplayMode mode)
+    public void SetDisplayMode(DisplayMode mode, bool commitScale = true)
     {
         if (mode == _mode)
         {
@@ -1902,6 +1903,8 @@ internal sealed partial class OverlayForm : Form
         var before = Bounds;
         var screen = Screen.FromRectangle(before).Bounds; // 大きさを変える前の画面（伸ばした後だと隣のモニターになることがある）
         _mode = mode;
+        if (mode != DisplayMode.TimerOnly && _scale > MaxScale)
+            ApplyScale(MaxScale, raiseEvent: commitScale);
         _hoverTimer.Stop();
         RefreshRowSets();
         ApplyLayout();

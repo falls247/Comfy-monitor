@@ -154,6 +154,24 @@ public class OverlayColorTests
 
 public class OverlayScaleTests
 {
+    [Fact]
+    public void FocusScale_UsesHigherLimitAndPersists()
+    {
+        Assert.Equal(9.0, OverlayForm.NextScale(8.9, 240, true));
+        Assert.Equal(3.0, OverlayForm.NextScale(8.9, 240));
+        var settings = AppSettings.Parse("""{"DisplayMode":"TimerOnly","OverlayScale":8}""")!;
+        Assert.Equal(8, settings.OverlayScale);
+    }
+
+    [Fact]
+    public void TimerButtons_FitNarrowRows()
+    {
+        int height = TimerLayout.FitButtonHeight(180, 30, 2);
+        var rects = TimerLayout.ButtonRects(new System.Drawing.Rectangle(0, 0, 180, 40), height, 2);
+        Assert.True(rects[0].Left >= 90);
+        Assert.Equal(180, rects[^1].Right);
+    }
+
     [Theory]
     [InlineData(1.0, 120, 1.1)]
     [InlineData(1.0, -120, 0.91)]
@@ -486,6 +504,18 @@ public class CoolDownReminderTests
 
 public class NotificationSoundTests
 {
+    [Theory]
+    [InlineData(true, true, true, "ding.wav", true)]
+    [InlineData(true, true, true, "", true)]
+    [InlineData(true, true, true, "none", false)]
+    [InlineData(false, true, true, "ding.wav", false)]
+    [InlineData(true, false, true, "ding.wav", false)]
+    [InlineData(true, true, false, "ding.wav", false)]
+    public void TimerSoundLoop_RequiresEnabledVisualAlarmAndSound(bool loop, bool visual, bool active, string sound, bool expected)
+    {
+        Assert.Equal(expected, NotificationSound.ShouldLoopTimer(loop, visual, active, sound));
+    }
+
     private const string Media = @"C:\Windows\Media";
 
     [Theory]

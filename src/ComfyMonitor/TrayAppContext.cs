@@ -101,8 +101,12 @@ internal sealed partial class TrayAppContext : ApplicationContext
 
         _countdown = new CountdownTimer(TimeSpan.FromSeconds(settings.TimerSeconds));
         _countdownTick.Tick += (_, _) => TickCountdown();
+        _timerSoundTick.Tick += (_, _) => NotificationSound.PlayTimerRepeat(_settings.SoundTimerDone);
         _showTimerItem = new ToolStripMenuItem("タイマーを表示", null, (_, _) => ToggleTimer());
-        _timerLargeItem = new ToolStripMenuItem("タイマーを大きく表示（2 倍の文字）", null, (_, _) => ToggleTimerLarge());
+        _timerLargeItem = new ToolStripMenuItem("　タイマーを大きく表示（2 倍の文字）", null, (_, _) => ToggleTimerLarge());
+        rowsMenu.DropDownItems.Insert(rowsMenu.DropDownItems.IndexOf(clockLargeItem) + 1, _showTimerItem);
+        rowsMenu.DropDownItems.Insert(rowsMenu.DropDownItems.IndexOf(_showTimerItem) + 1, _timerLargeItem);
+        rowsMenu.DropDownOpening += (_, _) => UpdateTimerItems();
         var quickMenu = new ToolStripMenuItem("簡易タイマー");
         foreach (int min in QuickTimerMinutes)
         {
@@ -152,8 +156,6 @@ internal sealed partial class TrayAppContext : ApplicationContext
         menu.Items.Add(_overlayItem);
         menu.Items.Add(_memoItem);
         menu.Items.Add(modeMenu);
-        menu.Items.Add(_showTimerItem);
-        menu.Items.Add(_timerLargeItem);
         menu.Items.Add(quickMenu);
         var themes = new ToolStripMenuItem("オーバーレイのテーマ");
         foreach (var (theme, label) in new[]
@@ -260,6 +262,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _memo.VisibleChanged += (_, _) => _memoItem.Checked = _memo.Visible;
         _overlay.SetHoverCompanion(_memo);
         _overlay.TimerButtonPressed += (_, e) => OnTimerButton(e.Button, e.Steps);
+        _overlay.TimerResetOnClick = ResetElapsedTimerOnClick;
         _overlay.WidthCommitted += (_, chars) =>
         {
             _settings.OverlayWidthChars = chars;
@@ -547,6 +550,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
         {
             set(value);
             _settings.Save();
+            UpdateTimerSound();
             if (NotificationSound.Resolve(value, NotificationSound.MediaDirectory, File.Exists).File is string file)
             {
                 NotificationSound.Play(file);
@@ -880,6 +884,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _overlay.SetClockLarge(_settings.ClockLarge);
         _overlay.SetClockInCompact(_settings.ClockInCompact);
         _overlay.SetOpacity(_settings.OverlayOpacity);
+        _overlay.SetDisplayMode(_settings.GetMode(), commitScale: false);
         _overlay.SetScale(_settings.OverlayScale);
         _overlay.SetWidthChars(_settings.OverlayWidthChars);
         _overlay.SetTempBarRange(_settings.TempBarMinC, _settings.TempBarMaxC);
@@ -917,7 +922,6 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _memo.ConfirmClear = _settings.ConfirmMemoClear;
         _memoConfirmItem.Checked = _settings.ConfirmMemoClear;
         _io.SetAdapter(_settings.NetworkAdapter);
-        _overlay.SetDisplayMode(_settings.GetMode());
         UpdateModeItems();
         UpdateRowItems(); // 行の出し入れは最後の PollAsync で反映される
         _coolDownItem.Checked = _settings.NotifyOnCoolDown;
@@ -1127,6 +1131,8 @@ internal sealed partial class TrayAppContext : ApplicationContext
             : $"exit requested: 理由不明 ({LifecycleLog.CallerSummary(1)})");
         _timer.Stop();
         _countdownTick.Dispose();
+        ClearTimerSound();
+        _timerSoundTick.Dispose();
         _settingsWatcher.Dispose();
         _shutdown.Cancel();
         _tray.Visible = false; // 先に消さないとトレイに残骸が残る

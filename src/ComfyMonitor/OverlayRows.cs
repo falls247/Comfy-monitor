@@ -23,7 +23,7 @@ internal enum OverlayRows
     /// <summary>Windows の時刻（年月日時分秒）。オーバーレイの一番上に出す（settings.json の ShowClock）。</summary>
     Clock = 1 << 11,
     /// <summary>
-    /// タイマーの行（settings.json の ShowTimer。「表示する項目」ではなくメニューの「タイマーを表示」）。時刻の行のすぐ下に出す。
+    /// タイマーの行（settings.json の ShowTimer。「表示する項目」の「タイマーを表示」）。時刻の行のすぐ下に出す。
     /// </summary>
     Timer = 1 << 12,
 

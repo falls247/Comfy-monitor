@@ -101,14 +101,14 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | 更新間隔の候補を変える | `TrayAppContext.PollChoicesSec` / `SlideChoicesSec` | 候補にない値も settings.json で指定できる |
 | 時刻の書式・色を変える | `OverlayForm.ClockParts` / `ClockText` / `ClockColor` / `ClockDateColor`（サイバーパンクの日付だけ Cyan。通常の行は `DrawTinted` で日付の部分だけ塗り分け、省略するときは 1 色）→ 大きく出す行は `ClockRow` と `DrawRows`（`Big` の行）・`UpdateBigRowHeight` | 通常の行は 30 文字（`RowChars`）に収める。大きな文字（`BigFontRatio` 2 倍）は、時分秒と日付を合わせて行の幅に収める。`Clock_MapsToShowClockAndFormatsPerTheme` を直す |
 | 横幅の範囲・掴める枠を変える | `OverlayWidth`（範囲・`Drag`・`IsRightEdge`）→ `OverlayForm.GripWidth` / `PressRightEdge` / `EndResize` / `DrawResizeGrip` | `OverlayWidthTests` を直す。幅は文字数で保存する（拡大率・DPI が変わっても同じ見た目の幅に） |
-| タイマーの動きを変える | `CountdownTimer` → `TrayAppContext.Timer.cs`（`OnTimerButton` / `PushTimerView`）→ `OverlayForm.Timer.cs` | `CountdownTimerTests` を直す。残りはティックで引かず、経過時刻から計算する |
+| タイマーの動きを変える | `CountdownTimer` → `TrayAppContext.Timer.cs`（`OnTimerButton` / `PushTimerView` / `UpdateTimerSound`）→ `OverlayForm.Timer.cs` | `CountdownTimerTests` を直す。完了後のクリックでリセットし、狭い幅ではボタンを縮小する。完了音の繰り返しは視覚通知とループ設定が有効な完了中だけ。残りは経過時刻から計算する |
 | 明滅の波形・色を変える | `AlertWave` → `OverlayForm.DrawAlertTint` | `VisualAlertTests` を直す。1 秒に 3 回を超えない |
 | 通知にパルスを足す | `AppSettings` → `TrayAppContext.PulseFor` / `BuildVisualAlertMenu` | 元の通知が無効ならパルスも出さない。同時に起きても 1 つ |
 | ETA の推定方法を変える（例：直近 N 件の平均にする） | `EtaEstimator.Update` | `EtaEstimatorTests` を直す |
 | バーの追従速度を変える | `BarAnimator.TimeConstantFor` | `BarAnimatorTests` を直す |
 | プレビューの対象画像を変える | `HistoryParser.ParseImages` | `PreviewTests` を直す |
 | 透過度の刻みや範囲を変える | `OverlayForm.NextOpacity` / `ClampOpacity` / `MinOpacity` | `OverlayOpacityTests` を直す |
-| 拡大率の刻みや範囲を変える | `OverlayForm.NextScale` / `MinScale` / `MaxScale` | `OverlayScaleTests` を直す |
+| 拡大率の刻みや範囲を変える | `OverlayForm.NextScale` / `MinScale` / `MaxScale` / `MaxFocusScale` | `OverlayScaleTests` を直す |
 | 設定項目を足す | `AppSettings`（範囲の補正は `Normalize`）→ 使う場所 → 状態を持つもの（タイマー・表示・接続）なら `TrayAppContext.ApplySettings` にも反映処理を足す | 既存の settings.json にキーが無い場合は既定値になる。`CopyFrom` はリフレクションで全項目を写すので、写す処理を足す必要はない |
 | 通知の条件を変える | `QueueTracker.Update` | `QueueTrackerTests` を直す |
 | 複数 GPU に対応する | `NvmlGpuMonitor` で `nvmlDeviceGetCount` を使い、snapshot を配列にする | 今はオーバーレイが 4 行固定 |
