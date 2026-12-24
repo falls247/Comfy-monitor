@@ -40,17 +40,28 @@ internal static class OverlayMode
 
     /// <summary>
     /// オーバーレイ本体に出す行（プレビューを含むかもこのフラグで決まる）。タイマーの行は、表示が ON ならどのモードでも出し、
-    /// タイマーフォーカスではこの行だけを（ON/OFF に関係なく）出す。
+    /// タイマーフォーカスではこの行だけを（ON/OFF に関係なく）出す。時刻アラームが設定中なら、タイマーの行の下にカウントダウンを出す。
     /// </summary>
-    public static OverlayRows MainRows(DisplayMode mode, OverlayRows selected, bool clockInCompact = false, bool timer = false)
+    public static OverlayRows MainRows(DisplayMode mode, OverlayRows selected, bool clockInCompact = false, bool timer = false,
+        bool clockAlarm = false)
     {
         if (mode == DisplayMode.TimerOnly)
         {
-            return OverlayRows.Timer;
+            return clockAlarm ? OverlayRows.Timer | OverlayRows.ClockAlarm : OverlayRows.Timer;
         }
 
         var rows = mode == DisplayMode.Compact ? CompactRowsFor(clockInCompact) : OverlayRowSet.Effective(selected);
-        return timer ? rows | OverlayRows.Timer : rows;
+        if (timer)
+        {
+            rows |= OverlayRows.Timer;
+        }
+
+        if (clockAlarm)
+        {
+            rows |= OverlayRows.ClockAlarm;
+        }
+
+        return rows;
     }
 
     /// <summary>

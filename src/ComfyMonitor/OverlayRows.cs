@@ -26,6 +26,10 @@ internal enum OverlayRows
     /// タイマーの行（settings.json の ShowTimer。「表示する項目」の「タイマーを表示」）。時刻の行のすぐ下に出す。
     /// </summary>
     Timer = 1 << 12,
+    /// <summary>
+    /// 時刻アラームのカウントダウン行（settings.json の ClockAlarmAt が設定されている間、タイマーの行のすぐ下に出す）。
+    /// </summary>
+    ClockAlarm = 1 << 13,
 
     /// <summary>
     /// いつも出せる文字の行。ディスク（抜き差しで無くなることがある）・通信量・プレビューは含めない。

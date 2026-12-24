@@ -807,6 +807,110 @@ public class SystemMonitorTests
     }
 }
 
+public class ClockAlarmTests
+{
+    [Fact]
+    public void ClockAlarm_PersistsScheduledDate()
+    {
+        var expected = new DateTime(2026, 12, 25, 0, 10, 30);
+        var settings = AppSettings.Parse("""{"ClockAlarmAt":"2026-12-25T00:10:30"}""")!;
+
+        Assert.Equal(expected, settings.ClockAlarmAt);
+    }
+
+    [Fact]
+    public void ClockAlarm_PastTimeMovesToTomorrowAndRequiresConfirmationExceptMidnightBoundary()
+    {
+        var daytime = new DateTime(2026, 12, 24, 14, 30, 0);
+        Assert.True(ClockAlarmSchedule.RequiresTomorrowConfirmation(daytime, 12, 0, 0));
+        Assert.False(ClockAlarmSchedule.RequiresTomorrowConfirmation(daytime, 16, 0, 0));
+        Assert.Equal(new DateTime(2026, 12, 25, 12, 0, 0), ClockAlarmSchedule.Target(daytime, 12, 0, 0));
+
+        var beforeMidnight = new DateTime(2026, 12, 24, 23, 59, 0);
+        Assert.False(ClockAlarmSchedule.RequiresTomorrowConfirmation(beforeMidnight, 0, 1, 0));
+        Assert.Equal(new DateTime(2026, 12, 25, 0, 1, 0), ClockAlarmSchedule.Target(beforeMidnight, 0, 1, 0));
+    }
+
+    [Fact]
+    public void ClockAlarm_DueOnlyAtOrAfterScheduledTime()
+    {
+        var target = new DateTime(2026, 12, 25, 0, 10, 0);
+
+        Assert.False(ClockAlarmSchedule.IsDue(target, target.AddSeconds(-1)));
+        Assert.True(ClockAlarmSchedule.IsDue(target, target));
+        Assert.True(ClockAlarmSchedule.IsDue(target, target.AddSeconds(1)));
+        Assert.False(ClockAlarmSchedule.IsDue(null, target));
+    }
+
+    [Fact]
+    public void ClockAlarm_RemainingHandlesNullFutureAndPast()
+    {
+        var target = new DateTime(2026, 12, 25, 1, 2, 3);
+
+        Assert.Null(ClockAlarmSchedule.Remaining(null, target));
+        Assert.Equal(TimeSpan.FromSeconds(45), ClockAlarmSchedule.Remaining(target, target.AddSeconds(-45)));
+        Assert.Equal(TimeSpan.Zero, ClockAlarmSchedule.Remaining(target, target));
+        Assert.Equal(TimeSpan.Zero, ClockAlarmSchedule.Remaining(target, target.AddSeconds(10)));
+    }
+
+    [Theory]
+    [InlineData(0, "00:00:00")]
+    [InlineData(-5, "00:00:00")]
+    [InlineData(0.2, "00:00:01")]
+    [InlineData(59, "00:00:59")]
+    [InlineData(60, "00:01:00")]
+    [InlineData(3723, "01:02:03")]
+    [InlineData(86399, "23:59:59")]
+    [InlineData(90061, "25:01:01")]
+    public void ClockAlarm_FormatsCountdownAsHhMmSs(double seconds, string expected)
+    {
+        Assert.Equal(expected, Format.AlarmCountdown(TimeSpan.FromSeconds(seconds)));
+    }
+
+    [Fact]
+    public void ClockAlarm_FormatsAndColorsPerTheme()
+    {
+        var target = new DateTime(2026, 12, 25, 22, 15, 30);
+        var remaining = new TimeSpan(1, 2, 3);
+
+        Assert.Equal("Alarm: 01:02:03 (22:15:30)", OverlayForm.ClockAlarmText(OverlayTheme.Classic, remaining, target));
+        Assert.Equal("ALARM: 01:02:03 [22:15:30]", OverlayForm.ClockAlarmText(OverlayTheme.SciFi, remaining, target));
+        Assert.Equal("ALARM: 01:02:03 // 22:15:30", OverlayForm.ClockAlarmText(OverlayTheme.Cyberpunk, remaining, target));
+
+        foreach (var theme in Enum.GetValues<OverlayTheme>())
+        {
+            Assert.True(OverlayForm.ClockAlarmText(theme, remaining, target).Length <= OverlayWidth.DefaultChars);
+            Assert.Equal(OverlayForm.ClockColor(theme), OverlayForm.ClockAlarmColor(theme, remaining));
+            Assert.Equal(OverlayForm.ClockDateColor(theme), OverlayForm.ClockAlarmTargetColor(theme, remaining));
+
+            // 残り 3 秒以下はタイマーと同じ赤、サイバーパンクの補助色も外して全体を赤にする
+            Assert.Equal(System.Drawing.Color.FromArgb(255, 80, 70),
+                OverlayForm.ClockAlarmColor(theme, TimeSpan.FromSeconds(3)));
+            Assert.Null(OverlayForm.ClockAlarmTargetColor(theme, TimeSpan.FromSeconds(3)));
+        }
+    }
+
+    [Fact]
+    public void ClockAlarm_MainRowsIncludesAlarmOnlyWhenScheduled()
+    {
+        var selected = OverlayRows.Clock | OverlayRows.Gpu;
+
+        Assert.Equal(selected | OverlayRows.ClockAlarm,
+            OverlayMode.MainRows(DisplayMode.Selected, selected, clockInCompact: false, timer: false, clockAlarm: true));
+        Assert.Equal(selected | OverlayRows.Timer | OverlayRows.ClockAlarm,
+            OverlayMode.MainRows(DisplayMode.Selected, selected, clockInCompact: false, timer: true, clockAlarm: true));
+        Assert.Equal(OverlayMode.CompactRows | OverlayRows.ClockAlarm,
+            OverlayMode.MainRows(DisplayMode.Compact, selected, clockInCompact: false, timer: false, clockAlarm: true));
+        Assert.Equal(OverlayRows.Timer | OverlayRows.ClockAlarm,
+            OverlayMode.MainRows(DisplayMode.TimerOnly, selected, clockInCompact: false, timer: false, clockAlarm: true));
+
+        Assert.False(OverlayMode.MainRows(DisplayMode.Selected, selected, clockInCompact: false, timer: true, clockAlarm: false)
+            .HasFlag(OverlayRows.ClockAlarm));
+        Assert.False(OverlayMode.MainRows(DisplayMode.TimerOnly, selected, clockInCompact: false, timer: false, clockAlarm: false)
+            .HasFlag(OverlayRows.ClockAlarm));
+    }
+}
+
 public class CpuClockTests
 {
     [Fact]
@@ -1433,7 +1537,7 @@ public class CountdownTimerTests
 
         t.Reset();
         Assert.False(t.IsRunning);
-        Assert.Equal(TimeSpan.FromSeconds(60), t.Remaining(9_999_999));
+        Assert.Equal(TimeSpan.Zero, t.Remaining(9_999_999));
     }
 
     [Fact]
@@ -1465,14 +1569,42 @@ public class CountdownTimerTests
         t.Adjust(-5, 0);
         Assert.Equal(TimeSpan.Zero, t.SetTime);
 
-        // 一時停止中の編集は、出ている時間を直して新しい設定時間にする
+        // 一時停止中の編集後に戻すと、最後に開始した設定へ戻る
         t = Seconds(300);
         t.Start(0);
         t.Pause(200_500);
         t.Unit = TimerUnit.Minute;
         t.Adjust(1, 200_500);
         t.Reset();
-        Assert.Equal(TimeSpan.FromSeconds(160), t.SetTime);
+        Assert.Equal(TimeSpan.FromSeconds(300), t.SetTime);
+    }
+
+    [Fact]
+    public void ResetAfterCompletion_ClearsSetTime()
+    {
+        var t = Seconds(10);
+        t.Start(0);
+        Assert.True(t.Poll(10_000));
+
+        t.Reset();
+
+        Assert.Equal(TimeSpan.Zero, t.SetTime);
+        Assert.Equal(TimeSpan.Zero, t.Remaining(10_000));
+        Assert.False(t.IsRunning);
+    }
+
+    [Fact]
+    public void ResetAfterEditing_RestoresValueFromLastStart()
+    {
+        var t = Seconds(300);
+        t.Start(0);
+        t.Pause(50_000);
+        t.Unit = TimerUnit.Minute;
+        Assert.True(t.Adjust(2, 50_000));
+
+        t.Reset();
+
+        Assert.Equal(TimeSpan.FromSeconds(300), t.SetTime);
     }
 
     [Theory]

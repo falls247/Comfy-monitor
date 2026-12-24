@@ -56,6 +56,7 @@ internal sealed class AppSettings
     public bool ShowClock { get; set; } = true; // Windows の時刻（年月日時分秒）。書式はテーマに合わせる
     public bool ClockLarge { get; set; } = false; // 時分秒を 2 倍の大きさの文字で出す（日付は右に小さく）
     public bool ClockInCompact { get; set; } = false; // 最小表示（CPU・MEM）にも時刻の行を出す
+    public DateTime? ClockAlarmAt { get; set; } // 設定した単発アラームの日時。発報後に消す
     public bool ShowQueue { get; set; } = true;
     public bool ShowLast { get; set; } = true;
     public bool ShowEta { get; set; } = true;

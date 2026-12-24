@@ -53,6 +53,7 @@ internal sealed partial class OverlayForm : Form
     private readonly System.Windows.Forms.Timer _clockTimer = new();
     private bool _clockLarge;     // 時分秒を大きな文字で出す
     private bool _clockInCompact; // 最小表示にも時刻の行を出す
+    private DateTime? _clockAlarmAt; // 設定中の時刻アラーム（設定中はタイマー行の下にカウントダウンを出す）
     private Font _bigFont;
     private int _bigRowHeight;
 
@@ -89,6 +90,8 @@ internal sealed partial class OverlayForm : Form
     // ダブルクリックはトリプルクリックの途中でもあるので、ダブルクリックの時間だけ待って 3 回目が来なければ確定する
     private readonly ClickCounter _clicks = new();
     private readonly System.Windows.Forms.Timer _doubleClickTimer = new();
+    private bool _firstClickWasClock;
+    private bool _pendingClockDoubleClick;
     private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
 
     // バーの色。ETA（青緑）・GPU（青）・VRAM（紫）と見分けられる色にする
@@ -138,6 +141,9 @@ internal sealed partial class OverlayForm : Form
     /// <summary>オーバーレイをダブルクリックした（表示モードの切り替え。保存は受け取る側が行う）。</summary>
     public event EventHandler? DisplayModeToggleRequested;
 
+    /// <summary>時刻の行をダブルクリックした。時刻アラームの設定を開く。</summary>
+    public event EventHandler? ClockAlarmRequested;
+
     /// <summary>オーバーレイをトリプルクリックした（メモ欄の出し入れ）。</summary>
     public event EventHandler? MemoToggleRequested;
 
@@ -181,6 +187,7 @@ internal sealed partial class OverlayForm : Form
         _widthChars = OverlayWidth.Effective(settings.OverlayWidthChars);
         _clockLarge = settings.ClockLarge;
         _clockInCompact = settings.ClockInCompact;
+        _clockAlarmAt = settings.ClockAlarmAt;
         _clockTimer.Tick += (_, _) => TickClock();
         _previewEnabled = settings.PreviewEnabled;
         _mode = OverlayMode.Parse(settings.DisplayMode);
@@ -279,8 +286,10 @@ internal sealed partial class OverlayForm : Form
         void Add(OverlayRows kind, Row row) => rows.Add(row with { Kind = kind });
 
         // 時刻は一番上に置く（ほかの行の値が変わっても、時刻の位置が動かないように）
-        Add(OverlayRows.Clock, ClockRow(DateTime.Now));
+        var clockNow = DateTime.Now;
+        Add(OverlayRows.Clock, ClockRow(clockNow));
         Add(OverlayRows.Timer, TimerRow()); // 時刻のすぐ下
+        Add(OverlayRows.ClockAlarm, ClockAlarmRow(clockNow)); // タイマーのすぐ下
 
         if (build.HasFlag(OverlayRows.Queue))
         {
@@ -459,6 +468,65 @@ internal sealed partial class OverlayForm : Form
     /// <summary>日付だけ別の色にするテーマの色。サイバーパンクは右下の角飾りの青いネオン（Color.Cyan）に合わせる。ほかは null（時刻と同じ色）。</summary>
     internal static Color? ClockDateColor(OverlayTheme theme) => theme == OverlayTheme.Cyberpunk ? Color.Cyan : null;
 
+    /// <summary>時刻アラームのカウントダウン文字（RowChars の 30 文字に収める）。</summary>
+    internal static string ClockAlarmText(OverlayTheme theme, TimeSpan remaining, DateTime target)
+    {
+        string left = Format.AlarmCountdown(remaining);
+        string at = target.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        return theme switch
+        {
+            OverlayTheme.SciFi => $"ALARM: {left} [{at}]",
+            OverlayTheme.Cyberpunk => $"ALARM: {left} // {at}",
+            _ => $"Alarm: {left} ({at})",
+        };
+    }
+
+    /// <summary>時刻アラームの文字の色。残り 3 秒以下はタイマーと同じ赤、それ以外はテーマの時刻色。</summary>
+    internal static Color ClockAlarmColor(OverlayTheme theme, TimeSpan remaining) =>
+        remaining <= CountdownTimer.CriticalRemaining ? Color.FromArgb(255, 80, 70) : ClockColor(theme);
+
+    /// <summary>時刻アラームの設定時刻だけ別の色にするテーマの色。残り 3 秒以下は全体を赤にする。</summary>
+    internal static Color? ClockAlarmTargetColor(OverlayTheme theme, TimeSpan remaining) =>
+        remaining <= CountdownTimer.CriticalRemaining ? null : ClockDateColor(theme);
+
+    private Row ClockAlarmRow(DateTime now)
+    {
+        if (_clockAlarmAt is not DateTime target || ClockAlarmSchedule.Remaining(target, now) is not TimeSpan remaining)
+        {
+            return new Row("", Normal, null, default, Kind: OverlayRows.ClockAlarm);
+        }
+
+        Color? subColor = ClockAlarmTargetColor(_theme, remaining);
+        string? subText = subColor is null ? null : target.ToString("HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
+        return new Row(ClockAlarmText(_theme, remaining, target), ClockAlarmColor(_theme, remaining), null, default,
+            Kind: OverlayRows.ClockAlarm, SubText: subText, SubColor: subColor);
+    }
+
+    /// <summary>時刻アラームの設定時刻を反映する。行の出し入れは画面の下端・上端をそろえる。</summary>
+    public void SetClockAlarm(DateTime? target)
+    {
+        if (_clockAlarmAt == target)
+        {
+            return;
+        }
+
+        bool visibilityChanged = (_clockAlarmAt is not null) != (target is not null);
+        if (visibilityChanged)
+        {
+            ResizeAnchored(() =>
+            {
+                _clockAlarmAt = target;
+                RebuildClockRow();
+            });
+            return;
+        }
+
+        _clockAlarmAt = target;
+        RebuildClockRow();
+        UpdateClockTimer();
+        Render();
+    }
+
     private Row ClockRow(DateTime t)
     {
         if (!_clockLarge)
@@ -473,9 +541,10 @@ internal sealed partial class OverlayForm : Form
             SubColor: ClockDateColor(_theme));
     }
 
-    /// <summary>時刻の行を出す可能性があるか（最小表示で広げたときに足す行も含める）。</summary>
-    private bool ClockWanted => _mode != DisplayMode.TimerOnly &&
-        (OverlayRowSet.Effective(_selected) | OverlayMode.MainRows(_mode, _selected, _clockInCompact)).HasFlag(OverlayRows.Clock);
+    /// <summary>時刻または時刻アラームの行を出す可能性があるか（最小表示で広げたときに足す行も含める）。</summary>
+    private bool ClockWanted => _clockAlarmAt is not null
+        || (_mode != DisplayMode.TimerOnly &&
+            (OverlayRowSet.Effective(_selected) | OverlayMode.MainRows(_mode, _selected, _clockInCompact)).HasFlag(OverlayRows.Clock));
 
     private void UpdateClockTimer()
     {
@@ -503,13 +572,27 @@ internal sealed partial class OverlayForm : Form
         UpdateClockTimer();
     }
 
-    /// <summary>_built の時刻の行を作り直す（行の高さは変えない前提。変わるときは呼び出し側で ApplyLayout する）。</summary>
+    /// <summary>_built の時刻・時刻アラームの行を作り直す（行の高さは変えない前提。変わるときは呼び出し側で ApplyLayout する）。</summary>
     private void RebuildClockRow()
     {
+        var now = DateTime.Now;
+        bool changed = false;
         int i = Array.FindIndex(_built, r => r.Kind == OverlayRows.Clock);
         if (i >= 0)
         {
-            _built[i] = ClockRow(DateTime.Now);
+            _built[i] = ClockRow(now);
+            changed = true;
+        }
+
+        int j = Array.FindIndex(_built, r => r.Kind == OverlayRows.ClockAlarm);
+        if (j >= 0)
+        {
+            _built[j] = ClockAlarmRow(now);
+            changed = true;
+        }
+
+        if (changed)
+        {
             RefreshRowSets();
         }
     }
@@ -807,10 +890,16 @@ internal sealed partial class OverlayForm : Form
     /// </summary>
     private Row[] BaseRows => !_expanded ? _rows : _expandUp ? ExpandedUpRows() : [.. _rows, .. _extraRows];
 
-    // タイマーの行があるときは、時刻とタイマーを一番上に保ち、足す行は CPU・MEM との間に入れる
+    // タイマーや時刻アラームの行があるときは、時刻・タイマー・アラームを一番上に保ち、足す行は CPU・MEM との間に入れる
     private Row[] ExpandedUpRows()
     {
-        int head = Array.FindIndex(_rows, r => r.Kind == OverlayRows.Timer) + 1;
+        int head = Array.FindIndex(_rows, r => r.Kind == OverlayRows.ClockAlarm);
+        if (head < 0)
+        {
+            head = Array.FindIndex(_rows, r => r.Kind == OverlayRows.Timer);
+        }
+
+        head++;
         return [.. _rows[..head], .. _extraRows, .. _rows[head..]];
     }
 
@@ -863,7 +952,7 @@ internal sealed partial class OverlayForm : Form
     /// <summary>_built から、本体の行と、広げたとき足す行を選び直す。</summary>
     private void RefreshRowSets()
     {
-        var main = OverlayMode.MainRows(_mode, _selected, _clockInCompact, _timerShown);
+        var main = OverlayMode.MainRows(_mode, _selected, _clockInCompact, _timerShown, _clockAlarmAt is not null);
         var extra = OverlayRowSet.Effective(_selected) & ~OverlayMode.CompactRowsFor(_clockInCompact);
         _rows = [.. _built.Where(r => main.HasFlag(r.Kind))];
         _extraRows = _mode == DisplayMode.Compact ? [.. _built.Where(r => extra.HasFlag(r.Kind))] : [];
@@ -1136,13 +1225,13 @@ internal sealed partial class OverlayForm : Form
     }
 
     /// <summary>
-    /// 行の文字のうち SubText の部分だけを SubColor で描く（サイバーパンクの時刻の日付）。行に収まらない（「…」で
+    /// 行の文字のうち SubText の部分だけを SubColor で描く（サイバーパンクの時刻の日付・アラームの設定時刻）。行に収まらない（「…」で
     /// 省略する）ときと、塗り分ける部分が無いときは描かずに false を返す（呼び出し側が 1 色で省略して描く）。
     /// </summary>
     private bool DrawTinted(Graphics g, Row row, Brush brush, RectangleF rect, StringFormat sf)
     {
         if (row.SubColor is not Color color || row.SubText is not string part
-            || row.Text.IndexOf(part, StringComparison.Ordinal) is not (var at and >= 0)
+            || row.Text.LastIndexOf(part, StringComparison.Ordinal) is not (var at and >= 0)
             || g.MeasureString(row.Text, _font, PointF.Empty, sf).Width > rect.Width)
         {
             return false;
@@ -1828,10 +1917,14 @@ internal sealed partial class OverlayForm : Form
         if (dismissed)
         {
             _clicks.Reset();
+            _firstClickWasClock = false;
+            _pendingClockDoubleClick = false;
         }
 
         if (HitTimerButton(e.Location) is int button and >= 0)
         {
+            _firstClickWasClock = false;
+            _pendingClockDoubleClick = false;
             PressTimerButton((TimerButton)button);
             return;
         }
@@ -1849,16 +1942,26 @@ internal sealed partial class OverlayForm : Form
 
         if (OnRightEdge(e.Location))
         {
+            _firstClickWasClock = false;
+            _pendingClockDoubleClick = false;
             // 右端の枠は幅の変更。広げている間もそのままの大きさで変える（戻すとカーソルの下から枠が逃げる）
             PressRightEdge();
             return;
         }
 
         Collapse(); // ドラッグは元の大きさで行う（離した後、乗せたままなら広げ直す）
+        bool clickedClock = HitClockRow(e.Location);
         int clicks = dismissed ? 0 : _clicks.Press(_clock.ElapsedMilliseconds, Cursor.Position, SystemInformation.DoubleClickTime,
             SystemInformation.DoubleClickSize);
+        if (clicks == 1)
+        {
+            _firstClickWasClock = clickedClock;
+        }
+
         if (clicks == 2)
         {
+            _pendingClockDoubleClick = clickedClock && _firstClickWasClock;
+            _firstClickWasClock = false;
             // 3 回目が来るかもしれないので、すぐには切り替えない（切り替えると窓の大きさが変わり、3 回目が窓の外に落ちる）
             _doubleClickTimer.Interval = Math.Max(1, SystemInformation.DoubleClickTime);
             _doubleClickTimer.Stop();
@@ -1869,6 +1972,8 @@ internal sealed partial class OverlayForm : Form
         if (clicks == ClickCounter.Max)
         {
             _doubleClickTimer.Stop(); // ダブルクリックの切り替えは取り消す
+            _pendingClockDoubleClick = false;
+            _firstClickWasClock = false;
             MemoToggleRequested?.Invoke(this, EventArgs.Empty);
             return;
         }
@@ -1887,7 +1992,24 @@ internal sealed partial class OverlayForm : Form
     {
         _doubleClickTimer.Stop();
         _clicks.Reset(); // この後の押下は、新しい 1 回目
+        if (_pendingClockDoubleClick)
+        {
+            _pendingClockDoubleClick = false;
+            ClockAlarmRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
         DisplayModeToggleRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    private bool HitClockRow(Point point)
+    {
+        var rows = CurrentRows;
+        int i = Array.FindIndex(rows, row => row.Kind == OverlayRows.Clock);
+        if (i < 0) return false;
+        int offsetY = CurrentPreview && PreviewOnTop ? PreviewBox(RowsHeight(rows), ClientSize, true).Bottom : 0;
+        var rect = new Rectangle(Pad, offsetY + Pad + RowTop(rows, i), ClientSize.Width - Pad * 2, HeightOf(rows[i]) - Gap);
+        return rect.Contains(point);
     }
 
     // ---- 表示モードとマウスオーバー ----

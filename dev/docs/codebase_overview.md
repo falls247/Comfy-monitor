@@ -34,13 +34,16 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 |---|---|
 | `src/ComfyMonitor/Program.cs` | Mutex で二重起動を防ぐ。自動起動の登録形式を直し、`--startup` 付きかどうかを `TrayAppContext` に渡す（表示は手動の起動と同じ。違うのは起動直後の位置の保存だけ） |
 | `TrayAppContext.cs` | Timer、トレイアイコンの描画、メニュー、通知、終了処理 |
-| `OverlayForm.cs` | 枠なし・最前面のウィンドウ。`Render` でテーマに応じて行と枠を描画し、使用率の背景バー（`BarAnimator` で滑らかに動かす）、画像プレビューのスライド表示、温度の警告色、Ctrl+ホイールでの拡大縮小を扱う。一番上の時刻の行（`ClockText` / `ClockParts` / `ClockColor` でテーマごとの書式と色、`ClockLarge` なら大きな文字の行＝`Row.Big`。高さは数字の実寸＋余白の `_bigRowHeight`）を `_clockTimer` で毎秒描き直す |
+| `OverlayForm.cs` | 枠なし・最前面のウィンドウ。`Render` でテーマに応じて行と枠を描画し、使用率の背景バー（`BarAnimator` で滑らかに動かす）、画像プレビューのスライド表示、温度の警告色、Ctrl+ホイールでの拡大縮小を扱う。一番上の時刻の行（`ClockText` / `ClockParts` / `ClockColor` でテーマごとの書式と色、`ClockLarge` なら大きな文字の行＝`Row.Big`。高さは数字の実寸＋余白の `_bigRowHeight`）と、設定中の時刻アラームのカウントダウン行（`ClockAlarmText` / `ClockAlarmColor` / `ClockAlarmTargetColor` でタイマー行の下に `HH:MM:SS` を出す）を `_clockTimer` で毎秒描き直す |
 | `ComfyClient.cs` | `GET /prompt`、`GET /history?max_items=1`、`GET /view`（画像）を呼ぶ。失敗したら null を返す |
 | `Thumbnail.cs` | プレビュー用の縮小画像の生成（`Create`）と、枠に収めるサイズの計算（`Fit`） |
 | `CountdownTimer.cs` | タイマーの状態（`CountdownTimer`：経過時刻から残りを計算。完了は 1 回だけ）、長押し（`HoldRepeat`）、ボタンの配置（`TimerLayout`）。UI 非依存 |
+| `ClockAlarm.cs` | 時刻アラームの翌日設定・確認要否・発報時刻・残り時間の判定（`ClockAlarmSchedule`）。UI 非依存 |
+| `ClockAlarmForm.cs` | 時刻の行のダブルクリックで開く枠なしダイアログ。時分秒の上下のボタンで調整し、テーマの色・枠・フォントを本体と合わせる |
 | `VisualAlert.cs` | パルス・フラッシュの波形（`AlertWave`）と状態（`VisualAlert`：原因ごとに持ち、フラッシュ優先）。UI 非依存 |
 | `OverlayForm.Timer.cs` | `OverlayForm` のタイマー行の描画・ボタン操作と、明滅の描画（`_alertTimer`） |
 | `TrayAppContext.Timer.cs` | タイマーの計測（`_countdownTick`）、完了の通知、簡易タイマー・視覚通知のメニュー |
+| `TrayAppContext.ClockAlarm.cs` | 1 件の時刻アラームを設定・保存し、`OverlayForm.SetClockAlarm` に反映する。UI Timer で発報し、タイマー完了と同じ音と視覚通知を使う |
 | `PreviewPlaylist.cs` | スライドする画像の並びと位置。削除された画像を参照で 1 枚ずつ外せる。`StopAtLast` で一巡後に最後の画像で止める（UI 非依存） |
 | `LayeredWindow.cs` | `UpdateLayeredWindow` のラッパー。ピクセルごとのα値でオーバーレイを画面に出す |
 | `OverlayWidth.cs` | 横幅の計算。文字数で持つ（`OverlayWidthChars`、0 は既定の 30 文字）。補正（`Normalize` / `Effective`）、ドラッグの移動量から文字数（`Drag`）、右端の枠か（`IsRightEdge`）（UI 非依存） |
@@ -78,6 +81,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 
 8. タイマーはポーリングと独立。動いている間だけ `_countdownTick`（50ms）が `TickCountdown` → `CountdownTimer.Poll`（完了なら `NotifyTimerDone`）→ `PushTimerView` → `OverlayForm.SetTimerView` / `SetCountdownWarning`。時計は `Environment.TickCount64`（スリープ中も進む）。ボタンは `OverlayForm.TimerButtonPressed` → `OnTimerButton`。
 9. 視覚通知は `OverlayForm` が持つ `VisualAlert`。`AlertTimerCompleted` / `AlertExternal`（`PulseFor` から）/ `SetCountdownWarning` で始め、本体の左クリック（`DismissAlert`）で解除する。出している間かつ表示中だけ `_alertTimer`（30ms）で `Render` し、`DrawAlertTint` が背景とバーの上・文字の下に色を重ねる。
+10. 時刻アラームは `OverlayForm` が時刻行上のダブルクリックを `ClockAlarmRequested` として通知し、`ClockAlarmForm` で設定する。日時は `settings.json` の `ClockAlarmAt` に保存し、`OverlayForm.SetClockAlarm` でタイマー行の下（タイマー非表示なら時刻行の下）に `HH:MM:SS` のカウントダウン行を出す（`settings.json` の外部編集は `ApplyClockAlarmSettings` で反映）。`TrayAppContext.ClockAlarm.cs` の `_clockAlarmTick` が発報時刻を見て、カウントダウン行を消し、タイマー完了と同じ通知音・視覚通知を出す。解除のクリックは `AlertDismissed` から通知音も止める。
 
 ## 5. スレッド規約
 - 処理はすべて UI スレッドで動く（`System.Windows.Forms.Timer` と、await 後に UI のコンテキストへ戻る仕組み）。`ComfyClient` の中だけが `ConfigureAwait(false)` で、呼び出し側は UI のコンテキストに戻る。
@@ -85,7 +89,8 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - `_polling` 中に来たティックは捨てずに `RefreshLocalView` を呼び、GPU・CPU・メモリ・I/O だけ読み直して、ComfyUI の値は `_shownComfy`（最後の結果）のまま表示する。`QueueTracker` などの追跡・通知は進めない（問い合わせが返ったときだけ）。ComfyUI が `127.0.0.1` で待ち受けていないと接続拒否まで約 2 秒かかり、以前は表示の更新がその間止まって、更新間隔を 0.25 秒にしても約 2 秒ごとにしか動かなかった。
 - NVML の呼び出しは同期だが一瞬で終わるので、UI スレッドで呼んでよい。`SystemMonitor` も同じ。
 - `TopmostKeeper` の WinEvent（`WINEVENT_OUTOFCONTEXT`）のコールバックは、フックを登録した UI スレッドのメッセージループで届く。コールバックのデリゲートはフィールドに持って、GC に回収させない。
-- 時刻の行は `_clockTimer`（UI スレッドの Timer）で、秒が変わった直後（次の秒の頭 +15ms）に `RebuildClockRow` → `Render` する。ポーリングとは独立。オーバーレイが非表示か、時刻を出す可能性が無い（`ClockWanted`）ときは止める。
+- 時刻・時刻アラームの行は `_clockTimer`（UI スレッドの Timer）で、秒が変わった直後（次の秒の頭 +15ms）に `RebuildClockRow` → `Render` する。ポーリングとは独立。オーバーレイが非表示か、時刻とアラームのどちらも出す可能性が無い（`ClockWanted`）ときは止める。
+- アラーム判定は `_clockAlarmTick`（UI スレッドの Timer）で、オーバーレイの表示状態に関係なく行う。予約した時刻は発報後に設定から消し、再起動後も未発報の予約を維持する。
 - 画像のデコードと縮小だけは `Task.Run` で行う。`_previewLoading` で同時に 1 本しか走らせない。終了時は `_shutdown` でキャンセルする。読み込みが終わった時点で OFF・終了・履歴削除になっていたら、結果は捨てる。
 - `AdvanceSlideAsync` は存在確認を await する。戻ってきたら `PreviewPlaylist.Generation` を比べ、その間に並びが差し替わっていたら何もしない。`_checkingSlide` で同時に 1 本しか走らせない。
 
@@ -100,8 +105,9 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | 最小表示の行や、マウスを乗せたときの広げ方を変える | `OverlayMode.CompactRows` / `ExpandsOnHover` / `Expand` / `AnchorResize` → `OverlayForm.SetDisplayMode` / `SetHoverExpand` / `TrackHover` / `Collapse` / `CurrentRows` | `DisplayModeTests` を直す |
 | 更新間隔の候補を変える | `TrayAppContext.PollChoicesSec` / `SlideChoicesSec` | 候補にない値も settings.json で指定できる |
 | 時刻の書式・色を変える | `OverlayForm.ClockParts` / `ClockText` / `ClockColor` / `ClockDateColor`（サイバーパンクの日付だけ Cyan。通常の行は `DrawTinted` で日付の部分だけ塗り分け、省略するときは 1 色）→ 大きく出す行は `ClockRow` と `DrawRows`（`Big` の行）・`UpdateBigRowHeight` | 通常の行は 30 文字（`RowChars`）に収める。大きな文字（`BigFontRatio` 2 倍）は、時分秒と日付を合わせて行の幅に収める。`Clock_MapsToShowClockAndFormatsPerTheme` を直す |
+| 時刻アラームを変える | `ClockAlarmSchedule` → `Format.AlarmCountdown` → `ClockAlarmForm` → `OverlayForm.HitClockRow` / `ClockAlarmRequested` / `ClockAlarmText` / `SetClockAlarm` → `TrayAppContext.ClockAlarm.cs` → `AppSettings.ClockAlarmAt` | `ClockAlarmTests` で翌日・確認・発報時刻・残り時間・HH:MM:SS 書式・テーマ別スタイル・モード別表示・設定保存を確かめる。発報後は設定と行を消し、タイマー完了と同じ通知音を使う |
 | 横幅の範囲・掴める枠を変える | `OverlayWidth`（範囲・`Drag`・`IsRightEdge`）→ `OverlayForm.GripWidth` / `PressRightEdge` / `EndResize` / `DrawResizeGrip` | `OverlayWidthTests` を直す。幅は文字数で保存する（拡大率・DPI が変わっても同じ見た目の幅に） |
-| タイマーの動きを変える | `CountdownTimer` → `TrayAppContext.Timer.cs`（`OnTimerButton` / `PushTimerView` / `UpdateTimerSound`）→ `OverlayForm.Timer.cs` | `CountdownTimerTests` を直す。完了後のクリックでリセットし、狭い幅ではボタンを縮小する。完了音の繰り返しは視覚通知とループ設定が有効な完了中だけ。残りは経過時刻から計算する |
+| タイマーの動きを変える | `CountdownTimer` → `TrayAppContext.Timer.cs`（`OnTimerButton` / `PushTimerView` / `UpdateTimerSound`）→ `OverlayForm.Timer.cs` | `CountdownTimerTests` を直す。調整中のリセットは最後に開始した設定へ戻し、完了後は `0:00` にする。狭い幅ではボタンを縮小する。残りは経過時刻から計算する |
 | 明滅の波形・色を変える | `AlertWave` → `OverlayForm.DrawAlertTint` | `VisualAlertTests` を直す。1 秒に 3 回を超えない |
 | 通知にパルスを足す | `AppSettings` → `TrayAppContext.PulseFor` / `BuildVisualAlertMenu` | 元の通知が無効ならパルスも出さない。同時に起きても 1 つ |
 | ETA の推定方法を変える（例：直近 N 件の平均にする） | `EtaEstimator.Update` | `EtaEstimatorTests` を直す |
@@ -121,6 +127,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | テスト | 守っている仕様 |
 |---|---|
 | `CountdownTimerTests` | 経過時刻からの計算（大きく飛んでも完了は 1 回）、超過の表示、一時停止、時間の繰り上がりと下限、色の区分、長押しの間隔と量、ボタンの配置、表示モードとタイマー行 |
+| `ClockAlarmTests` | アラーム日時の保存、過去時刻の翌日設定、23 時から 0 時は確認を省く判定、発報時刻の境界、残り時間の計算、`HH:MM:SS` 書式、3 テーマの書式・色・3 秒以下の警告色、各表示モードでの行の表示有無 |
 | `VisualAlertTests` | パルス 1 秒・フラッシュ 0.5 秒の波形、フラッシュ優先、解除、タイマー由来だけの取り消し、無効化 |
 | `HistoryParserTests` | 成功・エラーのときの処理時間、空や壊れた JSON は null |
 | `QueueTrackerTests` | 途中で一時的にタイムアウトしても通知を取りこぼさない。流し切ったとき 1 回だけ通知する。再接続して 0 のときは通知しない |

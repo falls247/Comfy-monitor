@@ -81,6 +81,7 @@ internal sealed partial class TrayAppContext
                 break;
             case TimerButton.Reset:
                 _countdown.Reset();
+                SaveTimerSetTime();
                 ClearTimerSound();
                 _overlay.ClearTimerAlert();
                 break;

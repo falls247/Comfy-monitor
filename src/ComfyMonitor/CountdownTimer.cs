@@ -28,10 +28,18 @@ internal sealed class CountdownTimer
     private long _elapsedMs;  // 止まっている間までに進んだ分
     private long _startedMs;  // 動き出した時刻
     private bool _completed;  // 完了を知らせたか
+    private bool _clearedAfterCompletion;
 
-    public CountdownTimer(TimeSpan setTime) => SetTime = Clamp(setTime);
+    public CountdownTimer(TimeSpan setTime)
+    {
+        SetTime = Clamp(setTime);
+        LastStartedSetTime = SetTime;
+    }
 
     public TimeSpan SetTime { get; private set; }
+
+    /// <summary>直近でカウントを開始したときの設定時間。編集後にリセットしたときの復帰先。</summary>
+    public TimeSpan LastStartedSetTime { get; private set; }
 
     public bool IsRunning { get; private set; }
 
@@ -53,6 +61,8 @@ internal sealed class CountdownTimer
         }
 
         _startedMs = nowMs;
+        LastStartedSetTime = SetTime;
+        _clearedAfterCompletion = false;
         IsRunning = true;
     }
 
@@ -67,9 +77,19 @@ internal sealed class CountdownTimer
         IsRunning = false;
     }
 
-    /// <summary>最後に設定した時間へ戻して止める。</summary>
+    /// <summary>完了後は 0 にし、それ以外は直近の開始時設定へ戻して止める。</summary>
     public void Reset()
     {
+        if (_completed || _clearedAfterCompletion)
+        {
+            SetTime = TimeSpan.Zero;
+            _clearedAfterCompletion = true;
+        }
+        else
+        {
+            SetTime = LastStartedSetTime;
+        }
+
         IsRunning = false;
         _elapsedMs = 0;
         _completed = false;
@@ -79,7 +99,10 @@ internal sealed class CountdownTimer
     public void Set(TimeSpan time)
     {
         SetTime = Clamp(time);
-        Reset();
+        _clearedAfterCompletion = false;
+        IsRunning = false;
+        _elapsedMs = 0;
+        _completed = false;
     }
 
     /// <summary>簡易タイマー。動いていても、新しい時間で数え直して開始する。</summary>
