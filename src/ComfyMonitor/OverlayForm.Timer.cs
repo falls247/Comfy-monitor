@@ -28,6 +28,8 @@ internal sealed partial class OverlayForm
 
     /// <summary>タイマーのボタンが押された（長押しの繰り返しも含む）。</summary>
     public event EventHandler<TimerButtonEventArgs>? TimerButtonPressed;
+    /// <summary>オーバーレイをクリックして視覚通知を解除した。</summary>
+    public event EventHandler? AlertDismissed;
     public Func<bool>? TimerResetOnClick;
 
     private static long Now => Environment.TickCount64;
@@ -372,6 +374,7 @@ internal sealed partial class OverlayForm
         if (!_alert.Dismiss()) return false;
         AppLog.Write($"alert: クリックで解除（{kind}）");
         RefreshAlert();
+        AlertDismissed?.Invoke(this, EventArgs.Empty);
         return true;
     }
 

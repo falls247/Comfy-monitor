@@ -301,6 +301,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _timer = new System.Windows.Forms.Timer { Interval = settings.PollIntervalMs };
         _timer.Tick += async (_, _) => await PollAsync();
         _timer.Start();
+        InitClockAlarm();
         _ = PollAsync();
     }
 
@@ -1130,6 +1131,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
             ? $"exit requested: {_exitReason}"
             : $"exit requested: 理由不明 ({LifecycleLog.CallerSummary(1)})");
         _timer.Stop();
+        DisposeClockAlarm();
         _countdownTick.Dispose();
         ClearTimerSound();
         _timerSoundTick.Dispose();

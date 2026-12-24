@@ -807,6 +807,42 @@ public class SystemMonitorTests
     }
 }
 
+public class ClockAlarmTests
+{
+    [Fact]
+    public void ClockAlarm_PersistsScheduledDate()
+    {
+        var expected = new DateTime(2026, 12, 25, 0, 10, 30);
+        var settings = AppSettings.Parse("""{"ClockAlarmAt":"2026-12-25T00:10:30"}""")!;
+
+        Assert.Equal(expected, settings.ClockAlarmAt);
+    }
+
+    [Fact]
+    public void ClockAlarm_PastTimeMovesToTomorrowAndRequiresConfirmationExceptMidnightBoundary()
+    {
+        var daytime = new DateTime(2026, 12, 24, 14, 30, 0);
+        Assert.True(ClockAlarmSchedule.RequiresTomorrowConfirmation(daytime, 12, 0, 0));
+        Assert.False(ClockAlarmSchedule.RequiresTomorrowConfirmation(daytime, 16, 0, 0));
+        Assert.Equal(new DateTime(2026, 12, 25, 12, 0, 0), ClockAlarmSchedule.Target(daytime, 12, 0, 0));
+
+        var beforeMidnight = new DateTime(2026, 12, 24, 23, 59, 0);
+        Assert.False(ClockAlarmSchedule.RequiresTomorrowConfirmation(beforeMidnight, 0, 1, 0));
+        Assert.Equal(new DateTime(2026, 12, 25, 0, 1, 0), ClockAlarmSchedule.Target(beforeMidnight, 0, 1, 0));
+    }
+
+    [Fact]
+    public void ClockAlarm_DueOnlyAtOrAfterScheduledTime()
+    {
+        var target = new DateTime(2026, 12, 25, 0, 10, 0);
+
+        Assert.False(ClockAlarmSchedule.IsDue(target, target.AddSeconds(-1)));
+        Assert.True(ClockAlarmSchedule.IsDue(target, target));
+        Assert.True(ClockAlarmSchedule.IsDue(target, target.AddSeconds(1)));
+        Assert.False(ClockAlarmSchedule.IsDue(null, target));
+    }
+}
+
 public class CpuClockTests
 {
     [Fact]
@@ -1433,7 +1469,7 @@ public class CountdownTimerTests
 
         t.Reset();
         Assert.False(t.IsRunning);
-        Assert.Equal(TimeSpan.FromSeconds(60), t.Remaining(9_999_999));
+        Assert.Equal(TimeSpan.Zero, t.Remaining(9_999_999));
     }
 
     [Fact]
@@ -1465,14 +1501,42 @@ public class CountdownTimerTests
         t.Adjust(-5, 0);
         Assert.Equal(TimeSpan.Zero, t.SetTime);
 
-        // 一時停止中の編集は、出ている時間を直して新しい設定時間にする
+        // 一時停止中の編集後に戻すと、最後に開始した設定へ戻る
         t = Seconds(300);
         t.Start(0);
         t.Pause(200_500);
         t.Unit = TimerUnit.Minute;
         t.Adjust(1, 200_500);
         t.Reset();
-        Assert.Equal(TimeSpan.FromSeconds(160), t.SetTime);
+        Assert.Equal(TimeSpan.FromSeconds(300), t.SetTime);
+    }
+
+    [Fact]
+    public void ResetAfterCompletion_ClearsSetTime()
+    {
+        var t = Seconds(10);
+        t.Start(0);
+        Assert.True(t.Poll(10_000));
+
+        t.Reset();
+
+        Assert.Equal(TimeSpan.Zero, t.SetTime);
+        Assert.Equal(TimeSpan.Zero, t.Remaining(10_000));
+        Assert.False(t.IsRunning);
+    }
+
+    [Fact]
+    public void ResetAfterEditing_RestoresValueFromLastStart()
+    {
+        var t = Seconds(300);
+        t.Start(0);
+        t.Pause(50_000);
+        t.Unit = TimerUnit.Minute;
+        Assert.True(t.Adjust(2, 50_000));
+
+        t.Reset();
+
+        Assert.Equal(TimeSpan.FromSeconds(300), t.SetTime);
     }
 
     [Theory]

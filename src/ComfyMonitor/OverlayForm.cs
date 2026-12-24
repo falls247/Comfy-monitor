@@ -89,6 +89,8 @@ internal sealed partial class OverlayForm : Form
     // ダブルクリックはトリプルクリックの途中でもあるので、ダブルクリックの時間だけ待って 3 回目が来なければ確定する
     private readonly ClickCounter _clicks = new();
     private readonly System.Windows.Forms.Timer _doubleClickTimer = new();
+    private bool _firstClickWasClock;
+    private bool _pendingClockDoubleClick;
     private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
 
     // バーの色。ETA（青緑）・GPU（青）・VRAM（紫）と見分けられる色にする
@@ -137,6 +139,9 @@ internal sealed partial class OverlayForm : Form
 
     /// <summary>オーバーレイをダブルクリックした（表示モードの切り替え。保存は受け取る側が行う）。</summary>
     public event EventHandler? DisplayModeToggleRequested;
+
+    /// <summary>時刻の行をダブルクリックした。時刻アラームの設定を開く。</summary>
+    public event EventHandler? ClockAlarmRequested;
 
     /// <summary>オーバーレイをトリプルクリックした（メモ欄の出し入れ）。</summary>
     public event EventHandler? MemoToggleRequested;
@@ -1828,10 +1833,14 @@ internal sealed partial class OverlayForm : Form
         if (dismissed)
         {
             _clicks.Reset();
+            _firstClickWasClock = false;
+            _pendingClockDoubleClick = false;
         }
 
         if (HitTimerButton(e.Location) is int button and >= 0)
         {
+            _firstClickWasClock = false;
+            _pendingClockDoubleClick = false;
             PressTimerButton((TimerButton)button);
             return;
         }
@@ -1849,16 +1858,26 @@ internal sealed partial class OverlayForm : Form
 
         if (OnRightEdge(e.Location))
         {
+            _firstClickWasClock = false;
+            _pendingClockDoubleClick = false;
             // 右端の枠は幅の変更。広げている間もそのままの大きさで変える（戻すとカーソルの下から枠が逃げる）
             PressRightEdge();
             return;
         }
 
         Collapse(); // ドラッグは元の大きさで行う（離した後、乗せたままなら広げ直す）
+        bool clickedClock = HitClockRow(e.Location);
         int clicks = dismissed ? 0 : _clicks.Press(_clock.ElapsedMilliseconds, Cursor.Position, SystemInformation.DoubleClickTime,
             SystemInformation.DoubleClickSize);
+        if (clicks == 1)
+        {
+            _firstClickWasClock = clickedClock;
+        }
+
         if (clicks == 2)
         {
+            _pendingClockDoubleClick = clickedClock && _firstClickWasClock;
+            _firstClickWasClock = false;
             // 3 回目が来るかもしれないので、すぐには切り替えない（切り替えると窓の大きさが変わり、3 回目が窓の外に落ちる）
             _doubleClickTimer.Interval = Math.Max(1, SystemInformation.DoubleClickTime);
             _doubleClickTimer.Stop();
@@ -1869,6 +1888,8 @@ internal sealed partial class OverlayForm : Form
         if (clicks == ClickCounter.Max)
         {
             _doubleClickTimer.Stop(); // ダブルクリックの切り替えは取り消す
+            _pendingClockDoubleClick = false;
+            _firstClickWasClock = false;
             MemoToggleRequested?.Invoke(this, EventArgs.Empty);
             return;
         }
@@ -1887,7 +1908,24 @@ internal sealed partial class OverlayForm : Form
     {
         _doubleClickTimer.Stop();
         _clicks.Reset(); // この後の押下は、新しい 1 回目
+        if (_pendingClockDoubleClick)
+        {
+            _pendingClockDoubleClick = false;
+            ClockAlarmRequested?.Invoke(this, EventArgs.Empty);
+            return;
+        }
+
         DisplayModeToggleRequested?.Invoke(this, EventArgs.Empty);
+    }
+
+    private bool HitClockRow(Point point)
+    {
+        var rows = CurrentRows;
+        int i = Array.FindIndex(rows, row => row.Kind == OverlayRows.Clock);
+        if (i < 0) return false;
+        int offsetY = CurrentPreview && PreviewOnTop ? PreviewBox(RowsHeight(rows), ClientSize, true).Bottom : 0;
+        var rect = new Rectangle(Pad, offsetY + Pad + RowTop(rows, i), ClientSize.Width - Pad * 2, HeightOf(rows[i]) - Gap);
+        return rect.Contains(point);
     }
 
     // ---- 表示モードとマウスオーバー ----
