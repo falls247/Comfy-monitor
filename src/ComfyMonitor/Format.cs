@@ -20,10 +20,8 @@ internal static class Format
         return sec >= 3600 ? $"{sec / 3600}:{sec / 60 % 60:00}:{sec % 60:00}" : $"{sec / 60}:{sec % 60:00}";
     }
 
-    /// <summary>
-    /// タイマー行の時間。残りは <see cref="Countdown"/> と同じ秒の切り上げで分を 2 桁にする（05:00、1:00:00）。
-    /// 超過は秒の切り捨てで「-00:01」「-01:23」。
-    /// </summary>
+    /// <summary>タイマー行の時間。残りは <see cref="Countdown"/> と同じ秒の切り上げで分を 2 桁にする（05:00、1:00:00）。
+    /// 超過は秒の切り捨てで「-00:01」「-01:23」。</summary>
     public static string TimerTime(TimeSpan remaining)
     {
         long over = (long)Math.Floor(Math.Max(0, -remaining.TotalSeconds));
@@ -34,6 +32,13 @@ internal static class Format
         }
 
         return over > 0 ? "-" + s : s;
+    }
+
+    /// <summary>時刻アラームの残り時間（HH:MM:SS）。秒は切り上げ（残り 0.4 秒を 00:00:00 と出さない）。</summary>
+    public static string AlarmCountdown(TimeSpan remaining)
+    {
+        long sec = (long)Math.Ceiling(Math.Max(0, remaining.TotalSeconds));
+        return $"{sec / 3600:00}:{sec / 60 % 60:00}:{sec % 60:00}";
     }
 
     /// <summary>冷却完了の再通知までの残り。秒は切り上げ（0 秒になる前に通知が出る）。例：2min05sec、0min01sec</summary>

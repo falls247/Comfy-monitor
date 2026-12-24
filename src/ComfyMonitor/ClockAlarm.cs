@@ -19,4 +19,8 @@ internal static class ClockAlarmSchedule
     }
 
     public static bool IsDue(DateTime? target, DateTime now) => target is DateTime scheduled && scheduled <= now;
+
+    /// <summary>発報までの残り時間。未設定なら null、発報時刻を過ぎていれば 0。</summary>
+    public static TimeSpan? Remaining(DateTime? target, DateTime now) =>
+        target is DateTime scheduled ? (scheduled > now ? scheduled - now : TimeSpan.Zero) : null;
 }

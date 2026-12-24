@@ -917,6 +917,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _overlay.SetHoverDelay(_settings.HoverDelayMs);
         _overlay.SetHoverExpand(_settings.HoverExpand);
         ApplyTimerSettings(old);
+        ApplyClockAlarmSettings(old);
         _memo.SetPreferredHeight(_settings.MemoHeight);
         _memo.SetOpacity(_settings.OverlayOpacity);
         _memo.SetScale(_settings.OverlayScale);
