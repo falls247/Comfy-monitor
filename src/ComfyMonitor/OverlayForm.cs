@@ -1489,6 +1489,22 @@ internal sealed partial class OverlayForm : Form
         return Array.FindIndex(rects, r => r.Contains(client));
     }
 
+    internal static Color MarkdownActiveColor(OverlayTheme theme) => theme switch
+    {
+        OverlayTheme.SciFi => Color.Turquoise,
+        OverlayTheme.Cyberpunk => Color.HotPink,
+        _ => Color.Gold,
+    };
+
+    internal static float MarkdownLabelFontSize(Graphics g, int width, int height)
+    {
+        float size = Math.Max(1f, height * 0.51f);
+        using var format = new StringFormat(StringFormat.GenericTypographic) { FormatFlags = StringFormatFlags.NoWrap };
+        using var font = new Font("Yu Gothic UI", size, FontStyle.Bold, GraphicsUnit.Pixel);
+        float measured = g.MeasureString("MD", font, int.MaxValue, format).Width;
+        return Math.Max(1f, Math.Min(size, size * Math.Max(1, width - 4) / Math.Max(1f, measured)));
+    }
+
     private void DrawMemoButtons(Graphics g, Row[] rows, bool preview, bool previewOnTop, Size size)
     {
         var rects = MemoButtonRects(rows, preview, previewOnTop, size);
@@ -1511,15 +1527,22 @@ internal sealed partial class OverlayForm : Form
             var b = _memoButtons[i];
             // 下地は行と同じ透過度で塗る（バーの上に重なっても記号が読めるように）。重ね塗りで濃くならないよう SourceCopy
             g.CompositingMode = CompositingMode.SourceCopy;
-            using (var back = new SolidBrush(Color.FromArgb(RowAlpha, _theme == OverlayTheme.Classic ? (i == _hotButton && b.Enabled ? ButtonHot : ButtonBack)
+            using (var back = new SolidBrush(Color.FromArgb(RowAlpha, b.Glyph == "MD" && b.Active ? MarkdownActiveColor(_theme) : _theme == OverlayTheme.Classic ? (i == _hotButton && b.Enabled ? ButtonHot : ButtonBack)
                 : i == _hotButton && b.Enabled ? Color.Teal : _theme == OverlayTheme.Cyberpunk ? Color.FromArgb(110, 12, 83) : Color.FromArgb(12, 62, 79))))
             {
                 g.FillRectangle(back, rects[i]);
             }
 
             g.CompositingMode = CompositingMode.SourceOver;
-            using var fore = new SolidBrush(b.Enabled ? Normal : Color.FromArgb(90, 90, 96));
-            g.DrawString(b.Glyph, _iconFont, fore, rects[i], center);
+            using var fore = new SolidBrush(b.Glyph == "MD" && b.Active ? Color.Black : b.Enabled ? Normal : Color.FromArgb(90, 90, 96));
+            if (b.Glyph == "MD")
+            {
+                using var mdFont = new Font("Yu Gothic UI", MarkdownLabelFontSize(g, rects[i].Width, rects[i].Height), FontStyle.Bold, GraphicsUnit.Pixel);
+                using var mdCenter = new StringFormat(StringFormat.GenericTypographic) { Alignment = StringAlignment.Center, LineAlignment = StringAlignment.Center, FormatFlags = StringFormatFlags.NoWrap };
+                if (b.Active) { using var highlight = new Pen(Normal); g.DrawRectangle(highlight, Rectangle.Inflate(rects[i], -1, -1)); }
+                g.DrawString(b.Glyph, mdFont, fore, rects[i], mdCenter);
+            }
+            else g.DrawString(b.Glyph, _iconFont, fore, rects[i], center);
         }
     }
 

@@ -73,6 +73,7 @@ internal sealed class AppSettings
     public double PreviewIntervalSec { get; set; } = 3.0;
     public bool PreviewStopAtLast { get; set; } = false; // プレビューが一巡したら最後の画像で止める（「プレビュー切替間隔」の「最終画像で停止」）
     public int PreviewMaxImages { get; set; } = 32;
+    public bool MemoMarkdown { get; set; } = false; // ???? Markdown ??
     public int MemoHeight { get; set; } = 160; // メモ欄（オーバーレイのトリプルクリック）の高さ（倍率 1 の値。画面には OverlayScale を掛けて出す）。縁のドラッグで変わる
     public bool ConfirmMemoClear { get; set; } = true; // メモ欄のゴミ箱のボタンで、消してよいかを確かめる
 

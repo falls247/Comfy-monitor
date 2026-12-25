@@ -254,6 +254,8 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _overlay.MemoToggleRequested += (_, _) => ToggleMemo();
         _memo = new MemoForm(_overlay, settings.MemoHeight, settings.OverlayOpacity, settings.OverlayScale) { ConfirmClear = settings.ConfirmMemoClear };
         _memo.SetTheme(settings.GetTheme());
+        _memo.SetMarkdown(settings.MemoMarkdown);
+        _memo.MarkdownChanged += (_, enabled) => { _settings.MemoMarkdown = enabled; _settings.Save(); };
         _memo.HeightCommitted += (_, h) =>
         {
             _settings.MemoHeight = h;
@@ -919,6 +921,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
         ApplyTimerSettings(old);
         ApplyClockAlarmSettings(old);
         _memo.SetPreferredHeight(_settings.MemoHeight);
+        _memo.SetMarkdown(_settings.MemoMarkdown);
         _memo.SetOpacity(_settings.OverlayOpacity);
         _memo.SetScale(_settings.OverlayScale);
         _memo.ConfirmClear = _settings.ConfirmMemoClear;
