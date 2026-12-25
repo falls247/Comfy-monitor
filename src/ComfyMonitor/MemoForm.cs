@@ -102,6 +102,7 @@ internal sealed class MemoForm : Form
             BackColor = Back,
             ForeColor = Color.Gainsboro,
             Font = _textFont,
+            BaseFontSizePoints = BaseFontPt,
             MaxLength = 1_000_000,
         };
         _box.TextChanged += (_, _) => OnTextChanged();
@@ -214,7 +215,18 @@ internal sealed class MemoForm : Form
 
     private int GripHeight => Math.Max(4, (int)Math.Round(GripSize * _scale));
 
-    private static Font MakeFont(double scale) => new("Yu Gothic UI", (float)(BaseFontSize * scale));
+    private float BaseFontPt => (float)(BaseFontSize * _scale);
+
+    private Font MakeFont(double scale) => new("Yu Gothic UI", (float)(BaseFontSize * scale * Math.Max(96, DeviceDpi) / 96.0));
+
+    protected override void OnDpiChanged(DpiChangedEventArgs e)
+    {
+        base.OnDpiChanged(e);
+        _box.BaseFontSizePoints = BaseFontPt;
+        _box.RefreshMarkdownStyle();
+        Reposition();
+        LayoutBody();
+    }
 
     /// <summary>
     /// オーバーレイの拡大率に合わせる（Ctrl+ホイール・settings.json）。文字の大きさ、高さ、つかむ縁の太さを同じ倍率にする。
@@ -232,6 +244,7 @@ internal sealed class MemoForm : Form
         var old = _textFont;
         _textFont = MakeFont(_scale);
         _box.Font = _textFont;
+        _box.BaseFontSizePoints = BaseFontPt;
         old.Dispose();
         _grip.Height = GripHeight;
         SetTheme(_theme);
@@ -765,10 +778,72 @@ internal sealed class MemoTextBox : RichTextBox
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Action<string> WriteClipboard { get; set; } = Clipboard.SetText;
 
-    internal static RectangleF CheckboxBounds(Point position, int fontHeight)
+    /// <summary>
+    /// EM_SETCHARFORMAT に渡す基準フォントサイズ（pt）。
+    /// RichTextBox の SelectionFont は twips（pt × 20）で指定され RichEdit 側が DPI を掛けて描くため、
+    /// WinForms が OnDpiChanged で拡大済みの Font.Size を渡すと DPI が二重適用される（125% モニターで 1.56 倍）。
+    /// 未設定（0 以下）の場合は Font.Size を使う。
+    /// </summary>
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal float BaseFontSizePoints { get; set; }
+
+    private float EffectiveBaseFontSize => BaseFontSizePoints > 0 ? BaseFontSizePoints : Font.Size;
+
+    internal static RectangleF CheckboxBounds(Point position, int fontHeight, int lineHeight = 0, int bodyX = -1)
     {
-        float size = Math.Max(7f, fontHeight * 0.55f);
-        return new RectangleF(position.X + 2, position.Y + fontHeight * 0.55f - size / 2, size, size);
+        float size = Math.Max(7f, fontHeight * 0.45f);
+        int h = lineHeight > 0 ? lineHeight : (int)Math.Round(fontHeight * 1.25f);
+        float mid = position.Y + h * 0.52f;
+        float x = position.X + 2f;
+        if (bodyX > position.X)
+        {
+            float available = bodyX - position.X;
+            float rightGap = Math.Max(2f, fontHeight * 0.16f);
+            if (available >= size + rightGap)
+                x = Math.Max(position.X + 1f, position.X + Math.Min(2f, (available - size - rightGap) / 2f));
+            else if (available >= size)
+                x = position.X + Math.Max(1f, (available - size) / 2f);
+        }
+        return new RectangleF(x, mid - size / 2f, size, size);
+    }
+
+    internal static int CheckboxMarkerStart(string source, MarkdownSpan span)
+    {
+        if (span.Start < 0 || span.Length <= 0 || span.Start > source.Length - span.Length) return span.Start;
+        int bracket = source.IndexOf('[', span.Start, span.Length);
+        return bracket >= 0 ? bracket : span.Start;
+    }
+
+    private int GetVisualLineHeight(int charIndex)
+    {
+        if (!IsHandleCreated) return (int)Math.Round(Font.Height * 1.25f);
+        int line = GetLineFromCharIndex(charIndex);
+        int lines = LineCount;
+        int maxReasonable = Math.Max(Font.Height * 2, (int)Math.Round(Font.Height * 2.5f));
+        if (line + 1 < lines)
+        {
+            int curStart = GetFirstCharIndexFromLine(line);
+            int nextStart = GetFirstCharIndexFromLine(line + 1);
+            int dy = GetPositionFromCharIndex(nextStart).Y - GetPositionFromCharIndex(curStart).Y;
+            if (dy > 0 && dy <= maxReasonable) return dy;
+        }
+        if (line > 0)
+        {
+            int prevStart = GetFirstCharIndexFromLine(line - 1);
+            int curStart = GetFirstCharIndexFromLine(line);
+            int dy = GetPositionFromCharIndex(curStart).Y - GetPositionFromCharIndex(prevStart).Y;
+            if (dy > 0 && dy <= maxReasonable) return dy;
+        }
+        return Math.Max(Font.Height, (int)Math.Round(Font.Height * 1.25f));
+    }
+
+    private RectangleF CheckboxBoundsForSpan(string source, MarkdownSpan span)
+    {
+        int markerStart = CheckboxMarkerStart(source, span);
+        Point p = GetPositionFromCharIndex(markerStart);
+        int bodyIndex = Math.Min(source.Length, span.Start + span.Length);
+        int bodyX = bodyIndex > markerStart && bodyIndex <= source.Length ? GetPositionFromCharIndex(bodyIndex).X : -1;
+        return CheckboxBounds(p, Font.Height, GetVisualLineHeight(span.Start), bodyX);
     }
 
     public void SetMarkdown(bool value)
@@ -782,6 +857,7 @@ internal sealed class MemoTextBox : RichTextBox
         base.OnHandleCreated(e);
         // RichEdit のオプションも明示する（ハンドル再作成時を含む）。
         SendMessage(Handle, 0x044D, (IntPtr)3, (IntPtr)unchecked((int)~0x00000001)); // EM_SETOPTIONS, ECOOP_AND, ~ECO_AUTOWORDSELECTION
+        if (Math.Abs(ZoomFactor - 1f) > 0.001f) ZoomFactor = 1f;
         QueueMarkdown();
     }
 
@@ -880,10 +956,13 @@ internal sealed class MemoTextBox : RichTextBox
         SendMessage(Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); // WM_SETREDRAW
         try
         {
+            if (Math.Abs(ZoomFactor - 1f) > 0.001f) ZoomFactor = 1f;
+            float basePt = EffectiveBaseFontSize;
+            using var baseFont = new Font(Font.FontFamily.Name, basePt, FontStyle.Regular);
             string source = Text;
             SelectAll();
             SetHidden(false);
-            SelectionFont = Font;
+            SelectionFont = baseFont;
             SelectionColor = ForeColor;
             SelectionBackColor = BackColor;
             _markdownSpans = _markdown ? MemoMarkdown.Parse(source, selectionStart, selectionLength) : [];
@@ -898,12 +977,21 @@ internal sealed class MemoTextBox : RichTextBox
                     if ((span.Style & MarkdownStyle.Hidden) != 0) { SetHidden(true); continue; }
                     if ((span.Style & (MarkdownStyle.Bullet | MarkdownStyle.Checkbox | MarkdownStyle.Rule)) != 0)
                     {
-                        SelectionColor = BackColor; // 記号の幅を残して上からマーカーを描く
                         if ((span.Style & MarkdownStyle.Checkbox) != 0)
                         {
-                            using var markerFont = new Font("Consolas", Font.Size * 1.25f, FontStyle.Regular);
-                            SelectionFont = markerFont;
+                            // "- [ ] " などの先頭箇条書き記号は隠し、チェックボックス本体を本文と同じフォントサイズで幅だけ残す
+                            string prefix = source.Substring(span.Start, span.Length);
+                            int indent = prefix.Length - prefix.TrimStart(' ').Length;
+                            int bracket = prefix.IndexOf('[');
+                            if (bracket > indent)
+                            {
+                                Select(span.Start + indent, bracket - indent);
+                                SetHidden(true);
+                                Select(span.Start + bracket, span.Length - bracket);
+                            }
                         }
+                        SelectionFont = baseFont;
+                        SelectionColor = BackColor; // 記号の幅を残して上からマーカーを描く
                         continue;
                     }
                     FontStyle style = FontStyle.Regular;
@@ -911,7 +999,7 @@ internal sealed class MemoTextBox : RichTextBox
                     if ((span.Style & MarkdownStyle.Italic) != 0) style |= FontStyle.Italic;
                     if ((span.Style & MarkdownStyle.Strike) != 0) style |= FontStyle.Strikeout;
                     using var font = new Font((span.Style & MarkdownStyle.Code) != 0 ? "Consolas" : Font.FontFamily.Name,
-                        Font.Size * ((span.Style & MarkdownStyle.Heading) != 0 ? 1.2f : 1f), style);
+                        basePt * ((span.Style & MarkdownStyle.Heading) != 0 ? 1.2f : 1f), style);
                     SelectionFont = font;
                     if ((span.Style & MarkdownStyle.Code) != 0) SelectionBackColor = Color.FromArgb(60, 60, 65);
                     if ((span.Style & MarkdownStyle.Quote) != 0) SelectionColor = Color.Silver;
@@ -943,7 +1031,8 @@ internal sealed class MemoTextBox : RichTextBox
             if ((span.Style & (MarkdownStyle.Bullet | MarkdownStyle.Checkbox | MarkdownStyle.Rule)) == 0) continue;
             Point p = GetPositionFromCharIndex(span.Start);
             if (p.Y < -Font.Height || p.Y >= ClientSize.Height) continue;
-            float mid = p.Y + Font.Height * 0.55f;
+            int lineHeight = GetVisualLineHeight(span.Start);
+            float mid = p.Y + lineHeight * 0.52f;
             if ((span.Style & MarkdownStyle.Rule) != 0)
                 g.DrawLine(pen, Math.Max(2, p.X), mid, Math.Max(2, ClientSize.Width - 4), mid);
             else if ((span.Style & MarkdownStyle.Bullet) != 0)
@@ -953,12 +1042,13 @@ internal sealed class MemoTextBox : RichTextBox
             }
             else
             {
-                var rect = CheckboxBounds(p, Font.Height);
+                var rect = CheckboxBoundsForSpan(Text, span);
                 float size = rect.Width;
                 g.DrawRectangle(pen, rect.X, rect.Y, rect.Width, rect.Height);
                 if ((span.Style & MarkdownStyle.Checked) != 0)
                 {
-                    g.DrawLine(pen, rect.Left + size * .18f, mid, rect.Left + size * .42f, rect.Bottom - size * .2f);
+                    float cMid = rect.Y + rect.Height / 2f;
+                    g.DrawLine(pen, rect.Left + size * .18f, cMid, rect.Left + size * .42f, rect.Bottom - size * .2f);
                     g.DrawLine(pen, rect.Left + size * .42f, rect.Bottom - size * .2f, rect.Right - size * .12f, rect.Top + size * .15f);
                 }
             }
@@ -1052,7 +1142,7 @@ internal sealed class MemoTextBox : RichTextBox
                 if (hitIndex < span.Start || hitIndex > lineEnd) continue;
                 bool rendered = preview.Any(s => s.Start == span.Start && (s.Style & MarkdownStyle.Checkbox) != 0);
                 RectangleF rect;
-                if (rendered) rect = CheckboxBounds(GetPositionFromCharIndex(span.Start), Font.Height);
+                if (rendered) rect = CheckboxBoundsForSpan(source, span);
                 else
                 {
                     int bracket = source.IndexOf('[', span.Start, span.Length);
