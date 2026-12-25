@@ -73,4 +73,71 @@ public class MemoTextBoxMarkdownTests
             box.Refresh();
         });
     }
+
+    [Fact]
+    public void CheckboxBounds_CentersVerticallyInLineHeightAndFitsBeforeBody()
+    {
+        var rect = MemoTextBox.CheckboxBounds(new Point(4, 36), fontHeight: 27, lineHeight: 36, bodyX: 26);
+        float expectedMid = 36 + 36 * 0.52f;
+        Assert.Equal(expectedMid, rect.Y + rect.Height / 2f, 2);
+        Assert.True(rect.Left > 4);
+        Assert.True(rect.Right <= 26);
+    }
+
+    [Theory]
+    [InlineData("[] item", 0, 3, 0)]
+    [InlineData("[ ] item", 0, 4, 0)]
+    [InlineData("- [ ] item", 0, 6, 2)]
+    [InlineData("  - [x] item", 0, 8, 4)]
+    public void CheckboxMarkerStart_PointsToOpeningBracket(string line, int start, int length, int expected)
+    {
+        Assert.Equal(expected, MemoTextBox.CheckboxMarkerStart(line, new MarkdownSpan(start, length, MarkdownStyle.Checkbox)));
+    }
+
+    [Fact]
+    public void BaseFontSizePoints_PreventsDoubleDpiScalingInRichEdit()
+    {
+        OnSta(() =>
+        {
+            using var form = new Form { Size = new Size(500, 200) };
+            using var scaled = new Font("Yu Gothic UI", 14.875f);
+            using var box = new MemoTextBox { Dock = DockStyle.Fill, Font = scaled, BaseFontSizePoints = 11.9f, Text = "なんか文字でかい\n[] jire\n- [ ] todo" };
+            form.Controls.Add(box);
+            form.Show();
+            box.ZoomFactor = 1.5f;
+            box.SetMarkdown(true);
+            Application.DoEvents();
+            Assert.Equal(1f, box.ZoomFactor, 3);
+            int width = box.GetPositionFromCharIndex(8).X - box.GetPositionFromCharIndex(0).X;
+            using var baselineBox = new MemoTextBox { Dock = DockStyle.Fill, Font = new Font("Yu Gothic UI", 11.9f), BaseFontSizePoints = 11.9f, Text = "なんか文字でかい\n[] jire\n- [ ] todo" };
+            form.Controls.Add(baselineBox);
+            baselineBox.SetMarkdown(false);
+            Application.DoEvents();
+            int expectedWidth = baselineBox.GetPositionFromCharIndex(8).X - baselineBox.GetPositionFromCharIndex(0).X;
+            Assert.Equal(expectedWidth, width);
+            baselineBox.Font.Dispose();
+        });
+    }
+
+    [Fact]
+    public void CheckboxPrefix_UsesSameFontAndCompactGap()
+    {
+        OnSta(() =>
+        {
+            using var form = new Form { Size = new Size(500, 200) };
+            using var box = new MemoTextBox { Dock = DockStyle.Fill, Font = new Font("Yu Gothic UI", 11.9f), BaseFontSizePoints = 11.9f, Text = "[] jire\n[ ] nannka\n- [ ] todo\nend" };
+            form.Controls.Add(box);
+            form.Show();
+            box.Select(box.Text.Length, 0);
+            box.SetMarkdown(true);
+            Application.DoEvents();
+            int emptyGap = box.GetPositionFromCharIndex(3).X - box.GetPositionFromCharIndex(0).X;
+            int spaceGap = box.GetPositionFromCharIndex(12).X - box.GetPositionFromCharIndex(8).X;
+            int bulletGap = box.GetPositionFromCharIndex(25).X - box.GetPositionFromCharIndex(19).X;
+            Assert.True(emptyGap < 25, $"[] gap too wide: {emptyGap}");
+            Assert.True(spaceGap < 28, $"[ ] gap too wide: {spaceGap}");
+            Assert.Equal(spaceGap, bulletGap); // "- " が隠れて "[ ] " と同じ幅になる
+            box.Font.Dispose();
+        });
+    }
 }
