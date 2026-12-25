@@ -754,10 +754,13 @@ internal sealed class MemoTextBox : RichTextBox
     private bool _formatDeferred;
     private bool _shiftSelecting;
     private bool _selectionReversed;
+    private int _dragAnchor;
     private int _previousStart, _previousEnd;
     private (int Start, int End)? _formattedLines;
     internal bool IsImeComposing => _imeComposing;
     private List<MarkdownSpan> _markdownSpans = [];
+    private string? _formattedText;
+    public MemoTextBox() => AutoWordSelection = false;
     public event EventHandler<MarkdownSpan>? CheckboxClicked;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Action<string> WriteClipboard { get; set; } = Clipboard.SetText;
@@ -777,12 +780,17 @@ internal sealed class MemoTextBox : RichTextBox
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        // RichEdit のオプションも明示する（ハンドル再作成時を含む）。
+        SendMessage(Handle, 0x044D, (IntPtr)3, (IntPtr)unchecked((int)~0x00000001)); // EM_SETOPTIONS, ECOOP_AND, ~ECO_AUTOWORDSELECTION
         QueueMarkdown();
     }
 
     protected override void OnTextChanged(EventArgs e)
     {
         if (_formatting) return;
+        _markdownSpans.Clear();
+        _formattedText = null;
+        if (_markdown && IsHandleCreated) Invalidate();
         base.OnTextChanged(e);
         _formattedLines = null;
         QueueMarkdown();
@@ -879,6 +887,7 @@ internal sealed class MemoTextBox : RichTextBox
             SelectionColor = ForeColor;
             SelectionBackColor = BackColor;
             _markdownSpans = _markdown ? MemoMarkdown.Parse(source, selectionStart, selectionLength) : [];
+            _formattedText = source;
             _formattedLines = _markdown ? ActiveLines(source, selectionStart, selectionLength) : null;
             if (_markdown)
             {
@@ -921,10 +930,11 @@ internal sealed class MemoTextBox : RichTextBox
         }
     }
 
-    private void DrawMarkdownMarkers()
+    private void DrawMarkdownMarkers(Region updateRegion)
     {
-        if (!_markdown || _formatting || _markdownSpans.Count == 0) return;
+        if (!_markdown || _formatting || _imeComposing || _formattedText != Text || _markdownSpans.Count == 0) return;
         using var g = Graphics.FromHwnd(Handle);
+        g.SetClip(updateRegion, System.Drawing.Drawing2D.CombineMode.Intersect);
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         using var pen = new Pen(Color.FromArgb((ForeColor.R + BackColor.R) / 2, (ForeColor.G + BackColor.G) / 2, (ForeColor.B + BackColor.B) / 2), Math.Max(1f, Font.Height / 14f));
         using var brush = new SolidBrush(pen.Color);
@@ -972,6 +982,13 @@ internal sealed class MemoTextBox : RichTextBox
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll")]
+    private static extern int GetUpdateRgn(IntPtr hWnd, IntPtr region, bool erase);
+    [DllImport("gdi32.dll")]
+    private static extern IntPtr CreateRectRgn(int left, int top, int right, int bottom);
+    [DllImport("gdi32.dll")]
+    private static extern bool DeleteObject(IntPtr obj);
+
     [DllImport("user32.dll", EntryPoint = "SendMessageW")]
     private static extern IntPtr SendPoint(IntPtr hWnd, int msg, IntPtr wParam, ref Point point);
 
@@ -1013,6 +1030,7 @@ internal sealed class MemoTextBox : RichTextBox
         if (delta != 0 && IsHandleCreated)
         {
             SendMessage(Handle, EM_LINESCROLL, IntPtr.Zero, delta);
+            if (_markdown) Invalidate();
             ViewChanged?.Invoke(this, EventArgs.Empty);
         }
     }
@@ -1055,7 +1073,10 @@ internal sealed class MemoTextBox : RichTextBox
             _selecting = true;
         }
         if (m.Msg == 0x010D) // WM_IME_STARTCOMPOSITION
+        {
             _imeComposing = true;
+            Invalidate();
+        }
         if (m.Msg == 0x010E) // WM_IME_ENDCOMPOSITION
         {
             base.WndProc(ref m);
@@ -1131,24 +1152,44 @@ internal sealed class MemoTextBox : RichTextBox
             return;
         }
 
+        if (m.Msg == WM_PAINT)
+        {
+            IntPtr regionHandle = CreateRectRgn(0, 0, 0, 0);
+            try
+            {
+                int kind = GetUpdateRgn(Handle, regionHandle, false);
+                using var region = kind > 1 ? Region.FromHrgn(regionHandle) : new Region(Rectangle.Empty);
+                base.WndProc(ref m);
+                DrawMarkdownMarkers(region);
+            }
+            finally { DeleteObject(regionHandle); }
+            int first = FirstVisibleLine;
+            if (first != _lastFirst)
+            {
+                _lastFirst = first;
+                if (_markdown) Invalidate();
+                ViewChanged?.Invoke(this, EventArgs.Empty);
+            }
+            return;
+        }
+        if (m.Msg == 0x0200 && _markdown && _selecting && ((long)m.WParam & 5) == 1) // WM_MOUSEMOVE / MK_LBUTTON（Shift 選択は標準処理）
+        {
+            long packed = m.LParam.ToInt64();
+            var point = new Point((short)(packed & 0xffff), (short)((packed >> 16) & 0xffff));
+            base.WndProc(ref m); // RichEdit のスクロールを維持する
+            int caret = GetCharIndexFromPosition(point);
+            SendMessage(Handle, 0x00B1, (IntPtr)_dragAnchor, (IntPtr)caret);
+            return;
+        }
         base.WndProc(ref m);
+        if (m.Msg == 0x0201 && _selecting) _dragAnchor = SelectionStart;
+        if (_markdown && m.Msg is 0x0114 or 0x0115) Invalidate(); // WM_HSCROLL / WM_VSCROLL
         if (m.Msg is 0x0202 or 0x0215) // WM_LBUTTONUP / WM_CAPTURECHANGED
         {
             if (_selecting)
             {
                 _selecting = false;
                 if (_formatDeferred) { _formatDeferred = false; if (_markdown) QueueMarkdown(); else RefreshMarkdown(); }
-            }
-        }
-        if (m.Msg == WM_PAINT)
-        {
-            DrawMarkdownMarkers();
-            // カーソル移動・入力で入力欄が自分でスクロールしたときも、描き直しの後に先頭の行が変わる
-            int first = FirstVisibleLine;
-            if (first != _lastFirst)
-            {
-                _lastFirst = first;
-                ViewChanged?.Invoke(this, EventArgs.Empty);
             }
         }
     }

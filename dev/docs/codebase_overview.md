@@ -126,7 +126,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | Markdown の行頭記号を変える | `MemoMarkdown.Parse` → `MemoTextBox.DrawMarkdownMarkers` / `CheckboxBounds` → `MemoForm` の `CheckboxClicked` | 非選択行の記号は背景色で幅を保ち、水平線・丸印・チェックを描く。チェックのクリックは `TryToggleCheckbox` と `ApplyEdit` で原文を変更し、履歴と自動保存に通す。選択行は原文を表示する |
 | MD ボタンの表示を変える | `MemoForm.PublishButtons` → `OverlayForm.DrawMemoButtons` / `MarkdownLabelFontSize` / `MarkdownActiveColor` | 配列は右端から並ぶため MD はカットの後。文字は矩形に収まるサイズで折り返さず描く。ON はテーマ別の明るい背景で示し、クリックは `ToggleMarkdown` と設定保存に通す |
 | リストの Enter 操作を変える | `MemoForm.OnBoxKeyDown` → `MemoMarkdown.TryContinueList` → `ApplyEdit` | IME 変換中と範囲選択中は通常の入力に任せる。空の項目では記号を消して終了し、編集履歴と自動保存を通す |
-| MD の選択や太字操作を変える | `MemoTextBox.ActiveLines` / `QueueMarkdown` / `WndProc` → `MemoForm.OnBoxKeyDown` → `MemoMarkdown.TryToggleBold` | 同じ行の選択移動では書式を更新せず、ドラッグや Shift 選択中は保留する。書式適用や本文差し替えの後はピクセル単位のスクロール位置を復元する。非表示属性は RichEdit の CHARFORMAT2 を使い、Ctrl+B は履歴と保存に通す |
+| MD の選択や太字操作を変える | `MemoTextBox.ActiveLines` / `QueueMarkdown` / `WndProc` → `MemoForm.OnBoxKeyDown` → `MemoMarkdown.TryToggleBold` | 同じ行の選択移動では書式を更新せず、ドラッグや Shift 選択中は保留する。単語単位の自動選択を無効にし、通常のドラッグは文字位置を使う。本文変更時は古いマーカー位置を破棄し、描画は更新領域に限定する。書式適用や本文差し替えの後はスクロール位置を復元する。非表示属性は RichEdit の CHARFORMAT2 を使い、Ctrl+B は履歴と保存に通す |
 | ComfyUI の API が変わった | `ComfyClient` / `HistoryParser` | 実際の応答を `HistoryParserTests` に追加する |
 
 ## 7. テスト対応表
@@ -164,6 +164,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `ClickCounterTests` | 続けた押下を 1〜3 回と数え、4 回目は新しい 1 回目。間が空く・位置がずれると数え直す。ダブルクリックを確定した後の押下は 3 回目にしない |
 | `MemoHistoryTests` | 1 秒以内に続けた入力は 1 件にまとめる。カット・全消去は入力とまとめない。20 件を超えたら古いものから捨てる。やり直しは元に戻した順の逆にたどり、また元に戻せる。元に戻した後に入力やボタンの操作をしたら、やり直しは捨てる |
 | `MemoTextBoxTests` | 切り取り・貼り付け・削除は入力とまとめない印（`InEditCommand`）が立つ。RichTextBox 自身の元に戻すは使わず `UndoRequested` に回す |
+| `MemoTextBoxMarkdownTests` | 実 RichTextBox で非表示の太字記号をまたぐドラッグと、編集直後の古いマーカー位置の破棄を確かめる |
 | `MemoLayoutTests` | 高さは倍率 1 の値で持ち、拡大率を掛けて出す。画面の下半分なら上、上半分なら下に、オーバーレイと同じ幅で置く。入らなければ広いほうに縮める。ドラッグはオーバーレイから遠い縁。コピー・カットは選択範囲、無ければ全文。ボタンは行の右端から左へ並べる。行の文字がボタンにかかるときだけボタン用の行を足す。全消去の確認は既定で出す。つまみは見えている行の割合で、全部見えていれば出さない |
 | 時刻（`SystemMonitorTests` の `Clock_MapsToShowClockAndFormatsPerTheme`、`DisplayModeTests` の `MainRows_CompactCanIncludeClock`） | `ShowClock` と時刻の行の対応。`ClockLarge`・`ClockInCompact` は既定でオフ。テーマごとの書式（標準 `2026/01/02 03:04:05`、SF `2026-01-02T03:04:05`、サイバーパンク `2026.01.02 // 03:04:05`）がロケールに左右されず 30 文字に収まる。最小表示に時刻を足せる |
 | `OverlayWidthTests` | 幅のキーが無ければ既定（0）、12〜80 に補正。ドラッグは 1 文字単位（四捨五入）で範囲に止まり、文字の幅が測れないときは動かさない。右端の枠は掴める幅の中だけ |
