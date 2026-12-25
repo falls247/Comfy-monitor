@@ -7,7 +7,7 @@ namespace ComfyMonitor;
 /// オーバーレイのボタン 1 つ分（メモ欄の操作）。Click は UI スレッドで呼ぶ。
 /// 同じ内容なら等しくなるよう、Click には毎回同じデリゲートを渡す（作り直すと再描画が増える）。
 /// </summary>
-internal sealed record MemoButton(string Glyph, string Tip, bool Enabled, Action Click);
+internal sealed record MemoButton(string Glyph, string Tip, bool Enabled, Action Click, bool Active = false);
 
 /// <summary>
 /// オーバーレイのトリプルクリックで出すメモ欄（Issue #15）。オーバーレイの上か下に付けて出し、幅はオーバーレイと同じ。
@@ -50,6 +50,9 @@ internal sealed class MemoForm : Form
     private readonly Action _copyAction;
     private readonly Action _undoAction;
     private readonly Action _clearAction;
+    private readonly Action _markdownAction;
+    private bool _markdown;
+    public event EventHandler<bool>? MarkdownChanged;
     private bool _copiedMark; // コピーした直後、少しの間だけコピーのボタンを印に変える
 
     private readonly MemoHistory _history = new();
@@ -93,9 +96,8 @@ internal sealed class MemoForm : Form
         _box = new MemoTextBox
         {
             Multiline = true,
-            AcceptsReturn = true,
             WordWrap = true,
-            ScrollBars = ScrollBars.None, // 細いバー（_scroll）を自前で出す
+            ScrollBars = RichTextBoxScrollBars.None, // 細いバー（_scroll）を自前で出す
             BorderStyle = BorderStyle.None,
             BackColor = Back,
             ForeColor = Color.Gainsboro,
@@ -106,6 +108,15 @@ internal sealed class MemoForm : Form
         _box.KeyDown += OnBoxKeyDown;
         _box.ViewChanged += (_, _) => UpdateScrollBar();
         _box.UndoRequested += (_, _) => Undo();
+        _box.CheckboxClicked += (_, span) =>
+        {
+            if (MemoMarkdown.TryToggleCheckbox(_box.Text, span, out string updated))
+            {
+                _current = Snapshot();
+                int selectionStart = _box.SelectionStart, selectionLength = _box.SelectionLength;
+                ApplyEdit(updated, selectionStart, selectionLength);
+            }
+        };
         _box.ContextMenuStrip = BuildEditMenu();
 
         _scroll = new MemoScrollBar { Width = ScrollBarWidth, BackColor = Back };
@@ -136,6 +147,7 @@ internal sealed class MemoForm : Form
         _copyAction = Copy;
         _undoAction = Undo;
         _clearAction = ClearAll;
+        _markdownAction = ToggleMarkdown;
 
         _saveTimer.Tick += (_, _) => Save();
         _copiedTimer.Tick += (_, _) =>
@@ -248,6 +260,7 @@ internal sealed class MemoForm : Form
         LayoutBody();
         UpdateFrameRegion();
         _body.Invalidate(true);
+        _box.RefreshMarkdownStyle();
     }
 
     private void UpdateFrameRegion()
@@ -322,10 +335,26 @@ internal sealed class MemoForm : Form
             new MemoButton(UndoGlyph, $"元に戻す（Ctrl+Z、{MemoHistory.DefaultCapacity} 回まで。やり直しは Ctrl+Y）", _history.Count > 0, _undoAction),
             new MemoButton(_copiedMark ? DoneGlyph : CopyGlyph, "コピー（選んでいなければ全文）", any, _copyAction),
             new MemoButton(CutGlyph, "カット（選んでいなければ全文）", any, _cutAction),
+            new MemoButton("MD", _markdown ? "Markdown: ON" : "Markdown: OFF", true, _markdownAction, _markdown),
         ], _above);
     }
 
     // ---- 入力欄とスクロールバーの配置 ----
+
+    public void SetMarkdown(bool enabled)
+    {
+        if (_markdown == enabled) return;
+        _markdown = enabled;
+        _box.SetMarkdown(enabled);
+        PublishButtons();
+    }
+
+    private void ToggleMarkdown()
+    {
+        SetMarkdown(!_markdown);
+        MarkdownChanged?.Invoke(this, _markdown);
+        FocusBox();
+    }
 
     private void LayoutBody()
     {
@@ -490,19 +519,25 @@ internal sealed class MemoForm : Form
     /// <summary>履歴の状態（文字と選択範囲）を入力欄に戻す。</summary>
     private void Restore(MemoState s)
     {
-        SetTextSilently(s.Text);
-        int start = Math.Clamp(s.SelectionStart, 0, s.Text.Length);
-        _box.Select(start, Math.Clamp(s.SelectionLength, 0, s.Text.Length - start));
-        _box.ScrollToCaret();
+        _box.PreserveScroll(() =>
+        {
+            SetTextSilently(s.Text);
+            int start = Math.Clamp(s.SelectionStart, 0, s.Text.Length);
+            _box.Select(start, Math.Clamp(s.SelectionLength, 0, s.Text.Length - start));
+        });
         AfterChange();
     }
 
     /// <summary>ボタンでの変更。前の状態を 1 件として積む。</summary>
-    private void ApplyEdit(string text, int caret)
+    private void ApplyEdit(string text, int caret, int selectionLength = 0)
     {
         _history.PushAction(_current);
-        SetTextSilently(text);
-        _box.Select(Math.Clamp(caret, 0, text.Length), 0);
+        _box.PreserveScroll(() =>
+        {
+            SetTextSilently(text);
+            int start = Math.Clamp(caret, 0, text.Length);
+            _box.Select(start, Math.Clamp(selectionLength, 0, text.Length - start));
+        });
         AfterChange();
     }
 
@@ -571,7 +606,21 @@ internal sealed class MemoForm : Form
 
     private void OnBoxKeyDown(object? sender, KeyEventArgs e)
     {
-        if (e.Control && (e.KeyCode == Keys.Y || (e.Shift && e.KeyCode == Keys.Z)))
+        if (_markdown && !_box.IsImeComposing && e.Control && !e.Alt && !e.Shift && e.KeyCode == Keys.B
+            && MemoMarkdown.TryToggleBold(_box.Text, _box.SelectionStart, _box.SelectionLength, out string bold, out int boldStart, out int boldLength))
+        {
+            _current = Snapshot();
+            ApplyEdit(bold, boldStart, boldLength);
+            e.SuppressKeyPress = true;
+        }
+        else if (_markdown && !_box.IsImeComposing && !e.Control && !e.Alt && !e.Shift && e.KeyCode == Keys.Enter && _box.SelectionLength == 0
+            && MemoMarkdown.TryContinueList(_box.Text, _box.SelectionStart, out string continued, out int caret))
+        {
+            _current = Snapshot();
+            ApplyEdit(continued, caret);
+            e.SuppressKeyPress = true;
+        }
+        else if (e.Control && (e.KeyCode == Keys.Y || (e.Shift && e.KeyCode == Keys.Z)))
         {
             Redo();
             e.SuppressKeyPress = true;
@@ -683,7 +732,7 @@ internal sealed class MemoForm : Form
 /// メモ欄の入力欄。標準のスクロールバーを出さないので、行の数・先頭の行・スクロールを外から扱えるようにする。
 /// ホイールは自前で行送りする（スクロールバーの無い入力欄がホイールで動くかに頼らない）。
 /// </summary>
-internal sealed class MemoTextBox : TextBox
+internal sealed class MemoTextBox : RichTextBox
 {
     private const int EM_GETFIRSTVISIBLELINE = 0x00CE;
     private const int EM_GETLINECOUNT = 0x00BA;
@@ -692,9 +741,219 @@ internal sealed class MemoTextBox : TextBox
     private const int WM_PAINT = 0x000F;
     private const int EM_UNDO = 0x00C7;
     private const int WM_CUT = 0x0300;
+    private const int WM_COPY = 0x0301;
     private const int WM_PASTE = 0x0302;
     private const int WM_CLEAR = 0x0303;
     private const int WM_UNDO = 0x0304;
+
+    private bool _markdown;
+    private bool _formatting;
+    private bool _formatPending;
+    private bool _imeComposing;
+    private bool _selecting;
+    private bool _formatDeferred;
+    private bool _shiftSelecting;
+    private bool _selectionReversed;
+    private int _previousStart, _previousEnd;
+    private (int Start, int End)? _formattedLines;
+    internal bool IsImeComposing => _imeComposing;
+    private List<MarkdownSpan> _markdownSpans = [];
+    public event EventHandler<MarkdownSpan>? CheckboxClicked;
+    [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
+    internal Action<string> WriteClipboard { get; set; } = Clipboard.SetText;
+
+    internal static RectangleF CheckboxBounds(Point position, int fontHeight)
+    {
+        float size = Math.Max(7f, fontHeight * 0.55f);
+        return new RectangleF(position.X + 2, position.Y + fontHeight * 0.55f - size / 2, size, size);
+    }
+
+    public void SetMarkdown(bool value)
+    {
+        _markdown = value;
+        RefreshMarkdown();
+    }
+
+    protected override void OnHandleCreated(EventArgs e)
+    {
+        base.OnHandleCreated(e);
+        QueueMarkdown();
+    }
+
+    protected override void OnTextChanged(EventArgs e)
+    {
+        if (_formatting) return;
+        base.OnTextChanged(e);
+        _formattedLines = null;
+        QueueMarkdown();
+    }
+
+    protected override void OnSelectionChanged(EventArgs e)
+    {
+        base.OnSelectionChanged(e);
+        if (_formatting) return;
+        int start = SelectionStart, end = start + SelectionLength;
+        if (SelectionLength == 0) _selectionReversed = false;
+        else if (end == _previousEnd && start != _previousStart) _selectionReversed = true;
+        else if (start == _previousStart && end != _previousEnd) _selectionReversed = false;
+        _previousStart = start; _previousEnd = end;
+        if (_formattedLines == ActiveLines(Text, start, SelectionLength)) return;
+        QueueMarkdown();
+    }
+
+    internal static (int Start, int End) ActiveLines(string text, int start, int length)
+    {
+        start = Math.Clamp(start, 0, text.Length);
+        int end = Math.Clamp(start + length, start, text.Length);
+        int first = start == 0 ? 0 : text.LastIndexOf('\n', start - 1) + 1;
+        int lastPosition = length == 0 ? end : Math.Max(start, end - 1);
+        int last = text.IndexOf('\n', lastPosition);
+        return (first, last < 0 ? text.Length : last);
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (e.Shift && e.KeyCode is Keys.Left or Keys.Right or Keys.Up or Keys.Down or Keys.Home or Keys.End or Keys.PageUp or Keys.PageDown)
+            _shiftSelecting = true;
+        base.OnKeyDown(e);
+    }
+
+    protected override void OnKeyUp(KeyEventArgs e)
+    {
+        base.OnKeyUp(e);
+        if (_shiftSelecting && (e.KeyCode is Keys.ShiftKey or Keys.LShiftKey or Keys.RShiftKey || !e.Shift))
+        {
+            _shiftSelecting = false;
+            if (_formatDeferred) { _formatDeferred = false; QueueMarkdown(); }
+        }
+    }
+
+    private void QueueMarkdown()
+    {
+        if (_selecting || _shiftSelecting) { _formatDeferred = true; return; }
+        if (!_markdown || _formatting || _formatPending || _imeComposing || !IsHandleCreated || IsDisposed) return;
+        _formatPending = true;
+        BeginInvoke((Action)(() => { _formatPending = false; if (_selecting || _shiftSelecting) _formatDeferred = true; else if (!IsDisposed && !_imeComposing) RefreshMarkdown(); }));
+    }
+
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct CharFormat
+    {
+        public uint Size, Mask, Effects;
+        public int Height, Offset, TextColor;
+        public byte CharacterSet, PitchAndFamily;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string FaceName;
+        public ushort Weight;
+        public short Spacing;
+        public uint BackColor, Locale, Reserved;
+        public short Style;
+        public ushort Kerning;
+        public byte UnderlineType, Animation, RevisionAuthor, UnderlineColor;
+    }
+
+    private void SetHidden(bool hidden)
+    {
+        var cf = new CharFormat { Size = (uint)Marshal.SizeOf<CharFormat>(), Mask = 0x100, Effects = hidden ? 0x100u : 0u, FaceName = "" };
+        SendFormat(Handle, 0x0444, 1, ref cf);
+    }
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendFormat(IntPtr handle, int message, int selection, ref CharFormat format);
+
+    public void RefreshMarkdownStyle() => RefreshMarkdown();
+
+    private void RefreshMarkdown()
+    {
+        if (_selecting || _shiftSelecting) { _formatDeferred = true; return; }
+        if (!IsHandleCreated || _formatting) return;
+        _formatting = true;
+        int selectionStart = SelectionStart, selectionLength = SelectionLength;
+        Point scroll = GetScrollPosition();
+        SendMessage(Handle, 0x000B, IntPtr.Zero, IntPtr.Zero); // WM_SETREDRAW
+        try
+        {
+            string source = Text;
+            SelectAll();
+            SetHidden(false);
+            SelectionFont = Font;
+            SelectionColor = ForeColor;
+            SelectionBackColor = BackColor;
+            _markdownSpans = _markdown ? MemoMarkdown.Parse(source, selectionStart, selectionLength) : [];
+            _formattedLines = _markdown ? ActiveLines(source, selectionStart, selectionLength) : null;
+            if (_markdown)
+            {
+                foreach (var span in _markdownSpans)
+                {
+                    if (span.Length <= 0) continue;
+                    Select(span.Start, span.Length);
+                    if ((span.Style & MarkdownStyle.Hidden) != 0) { SetHidden(true); continue; }
+                    if ((span.Style & (MarkdownStyle.Bullet | MarkdownStyle.Checkbox | MarkdownStyle.Rule)) != 0)
+                    {
+                        SelectionColor = BackColor; // 記号の幅を残して上からマーカーを描く
+                        if ((span.Style & MarkdownStyle.Checkbox) != 0)
+                        {
+                            using var markerFont = new Font("Consolas", Font.Size * 1.25f, FontStyle.Regular);
+                            SelectionFont = markerFont;
+                        }
+                        continue;
+                    }
+                    FontStyle style = FontStyle.Regular;
+                    if ((span.Style & MarkdownStyle.Bold) != 0) style |= FontStyle.Bold;
+                    if ((span.Style & MarkdownStyle.Italic) != 0) style |= FontStyle.Italic;
+                    if ((span.Style & MarkdownStyle.Strike) != 0) style |= FontStyle.Strikeout;
+                    using var font = new Font((span.Style & MarkdownStyle.Code) != 0 ? "Consolas" : Font.FontFamily.Name,
+                        Font.Size * ((span.Style & MarkdownStyle.Heading) != 0 ? 1.2f : 1f), style);
+                    SelectionFont = font;
+                    if ((span.Style & MarkdownStyle.Code) != 0) SelectionBackColor = Color.FromArgb(60, 60, 65);
+                    if ((span.Style & MarkdownStyle.Quote) != 0) SelectionColor = Color.Silver;
+                    if ((span.Style & MarkdownStyle.Checked) != 0) SelectionColor = Color.FromArgb((ForeColor.R + BackColor.R) / 2, (ForeColor.G + BackColor.G) / 2, (ForeColor.B + BackColor.B) / 2);
+                }
+            }
+            int selectionEnd = selectionStart + selectionLength;
+            SendMessage(Handle, 0x00B1, (IntPtr)(_selectionReversed ? selectionEnd : selectionStart), (IntPtr)(_selectionReversed ? selectionStart : selectionEnd)); // EM_SETSEL: anchor, caret
+            SetScrollPosition(scroll);
+        }
+        finally
+        {
+            SendMessage(Handle, 0x000B, (IntPtr)1, IntPtr.Zero);
+            Invalidate();
+            _formatting = false;
+        }
+    }
+
+    private void DrawMarkdownMarkers()
+    {
+        if (!_markdown || _formatting || _markdownSpans.Count == 0) return;
+        using var g = Graphics.FromHwnd(Handle);
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
+        using var pen = new Pen(Color.FromArgb((ForeColor.R + BackColor.R) / 2, (ForeColor.G + BackColor.G) / 2, (ForeColor.B + BackColor.B) / 2), Math.Max(1f, Font.Height / 14f));
+        using var brush = new SolidBrush(pen.Color);
+        foreach (var span in _markdownSpans)
+        {
+            if ((span.Style & (MarkdownStyle.Bullet | MarkdownStyle.Checkbox | MarkdownStyle.Rule)) == 0) continue;
+            Point p = GetPositionFromCharIndex(span.Start);
+            if (p.Y < -Font.Height || p.Y >= ClientSize.Height) continue;
+            float mid = p.Y + Font.Height * 0.55f;
+            if ((span.Style & MarkdownStyle.Rule) != 0)
+                g.DrawLine(pen, Math.Max(2, p.X), mid, Math.Max(2, ClientSize.Width - 4), mid);
+            else if ((span.Style & MarkdownStyle.Bullet) != 0)
+            {
+                float diameter = Math.Max(3f, Font.Height * 0.20f);
+                g.FillEllipse(brush, p.X + 2, mid - diameter / 2, diameter, diameter);
+            }
+            else
+            {
+                var rect = CheckboxBounds(p, Font.Height);
+                float size = rect.Width;
+                g.DrawRectangle(pen, rect.X, rect.Y, rect.Width, rect.Height);
+                if ((span.Style & MarkdownStyle.Checked) != 0)
+                {
+                    g.DrawLine(pen, rect.Left + size * .18f, mid, rect.Left + size * .42f, rect.Bottom - size * .2f);
+                    g.DrawLine(pen, rect.Left + size * .42f, rect.Bottom - size * .2f, rect.Right - size * .12f, rect.Top + size * .15f);
+                }
+            }
+        }
+    }
 
     private int _lastFirst = -1;
     private int _wheelRemainder;
@@ -713,6 +972,36 @@ internal sealed class MemoTextBox : TextBox
     [DllImport("user32.dll")]
     private static extern IntPtr SendMessage(IntPtr hWnd, int msg, IntPtr wParam, IntPtr lParam);
 
+    [DllImport("user32.dll", EntryPoint = "SendMessageW")]
+    private static extern IntPtr SendPoint(IntPtr hWnd, int msg, IntPtr wParam, ref Point point);
+
+    internal Point GetScrollPosition()
+    {
+        Point position = Point.Empty;
+        if (IsHandleCreated) SendPoint(Handle, 0x04DD, IntPtr.Zero, ref position); // EM_GETSCROLLPOS
+        return position;
+    }
+
+    internal void SetScrollPosition(Point position)
+    {
+        if (IsHandleCreated) SendPoint(Handle, 0x04DE, IntPtr.Zero, ref position); // EM_SETSCROLLPOS
+    }
+
+    internal void PreserveScroll(Action action)
+    {
+        if (!IsHandleCreated) { action(); return; }
+        Point position = GetScrollPosition();
+        SendMessage(Handle, 0x000B, IntPtr.Zero, IntPtr.Zero);
+        try { action(); }
+        finally
+        {
+            SetScrollPosition(position);
+            SendMessage(Handle, 0x000B, (IntPtr)1, IntPtr.Zero);
+            Invalidate();
+            ViewChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
     public int FirstVisibleLine => IsHandleCreated ? (int)SendMessage(Handle, EM_GETFIRSTVISIBLELINE, IntPtr.Zero, IntPtr.Zero) : 0;
 
     public int LineCount => IsHandleCreated ? Math.Max(1, (int)SendMessage(Handle, EM_GETLINECOUNT, IntPtr.Zero, IntPtr.Zero)) : 1;
@@ -730,6 +1019,50 @@ internal sealed class MemoTextBox : TextBox
 
     protected override void WndProc(ref Message m)
     {
+        if (m.Msg == 0x0201 && _markdown && !_imeComposing) // WM_LBUTTONDOWN
+        {
+            long packed = m.LParam.ToInt64();
+            var point = new Point((short)(packed & 0xffff), (short)((packed >> 16) & 0xffff));
+            string source = Text;
+            var preview = MemoMarkdown.Parse(source, SelectionStart, SelectionLength);
+            int hitIndex = GetCharIndexFromPosition(point);
+            foreach (var span in MemoMarkdown.Parse(source, -1, 0))
+            {
+                if ((span.Style & MarkdownStyle.Checkbox) == 0) continue;
+                int lineEnd = source.IndexOf('\n', span.Start);
+                if (lineEnd < 0) lineEnd = source.Length;
+                if (hitIndex < span.Start || hitIndex > lineEnd) continue;
+                bool rendered = preview.Any(s => s.Start == span.Start && (s.Style & MarkdownStyle.Checkbox) != 0);
+                RectangleF rect;
+                if (rendered) rect = CheckboxBounds(GetPositionFromCharIndex(span.Start), Font.Height);
+                else
+                {
+                    int bracket = source.IndexOf('[', span.Start, span.Length);
+                    if (bracket < 0) continue;
+                    Point left = GetPositionFromCharIndex(bracket);
+                    int closing = source.IndexOf(']', bracket, span.Start + span.Length - bracket);
+                    if (closing < 0) continue;
+                    Point right = GetPositionFromCharIndex(closing + 1);
+                    rect = new RectangleF(left.X, left.Y, Math.Max(1, right.X - left.X), Font.Height);
+                }
+                if (rect.Contains(point))
+                {
+                    Focus();
+                    CheckboxClicked?.Invoke(this, span);
+                    return;
+                }
+            }
+            _selecting = true;
+        }
+        if (m.Msg == 0x010D) // WM_IME_STARTCOMPOSITION
+            _imeComposing = true;
+        if (m.Msg == 0x010E) // WM_IME_ENDCOMPOSITION
+        {
+            base.WndProc(ref m);
+            _imeComposing = false;
+            QueueMarkdown();
+            return;
+        }
         if (m.Msg == WM_MOUSEWHEEL)
         {
             int delta = (short)((long)m.WParam >> 16 & 0xFFFF);
@@ -748,7 +1081,42 @@ internal sealed class MemoTextBox : TextBox
             return;
         }
 
-        if (m.Msg is WM_CUT or WM_PASTE or WM_CLEAR)
+        if (m.Msg is WM_COPY or WM_CUT)
+        {
+            int start = SelectionStart, length = SelectionLength;
+            if (length > 0)
+            {
+                try
+                {
+                    WriteClipboard(Text.Substring(start, length));
+                    if (m.Msg == WM_CUT)
+                    {
+                        InEditCommand = true;
+                        try { SelectedText = ""; }
+                        finally { InEditCommand = false; }
+                    }
+                }
+                catch (System.Runtime.InteropServices.ExternalException) { }
+            }
+            return;
+        }
+
+        if (m.Msg == WM_PASTE)
+        {
+            try
+            {
+                if (Clipboard.ContainsText())
+                {
+                    InEditCommand = true;
+                    try { SelectedText = Clipboard.GetText(); }
+                    finally { InEditCommand = false; }
+                }
+            }
+            catch (System.Runtime.InteropServices.ExternalException) { }
+            return;
+        }
+
+        if (m.Msg == WM_CLEAR)
         {
             InEditCommand = true;
             try
@@ -764,8 +1132,17 @@ internal sealed class MemoTextBox : TextBox
         }
 
         base.WndProc(ref m);
+        if (m.Msg is 0x0202 or 0x0215) // WM_LBUTTONUP / WM_CAPTURECHANGED
+        {
+            if (_selecting)
+            {
+                _selecting = false;
+                if (_formatDeferred) { _formatDeferred = false; if (_markdown) QueueMarkdown(); else RefreshMarkdown(); }
+            }
+        }
         if (m.Msg == WM_PAINT)
         {
+            DrawMarkdownMarkers();
             // カーソル移動・入力で入力欄が自分でスクロールしたときも、描き直しの後に先頭の行が変わる
             int first = FirstVisibleLine;
             if (first != _lastFirst)
