@@ -25,6 +25,8 @@ internal sealed partial class TrayAppContext : ApplicationContext
     private readonly NotifyIcon _tray;
     private readonly OverlayForm _overlay;
     private readonly MemoForm _memo;
+    private readonly ShowDesktopShortcut _desktopShortcut;
+    private readonly DesktopVisibility _desktopVisibility = new();
     private readonly ToolStripMenuItem _memoItem;
     private readonly ToolStripMenuItem _clockLargeItem;
     private readonly ToolStripMenuItem _memoConfirmItem;
@@ -261,6 +263,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
         };
         _memo.VisibleChanged += (_, _) => _memoItem.Checked = _memo.Visible;
         _overlay.SetHoverCompanion(_memo);
+        _desktopShortcut = new ShowDesktopShortcut(_overlay, ToggleDesktopVisibility);
         _overlay.TimerButtonPressed += (_, e) => OnTimerButton(e.Button, e.Steps);
         _overlay.TimerResetOnClick = ResetElapsedTimerOnClick;
         _overlay.WidthCommitted += (_, chars) =>
@@ -900,8 +903,9 @@ internal sealed partial class TrayAppContext : ApplicationContext
             _overlay.SetPreviewEnabled(_settings.PreviewEnabled);
         }
 
-        if (old.OverlayVisible != _settings.OverlayVisible && _overlay.Visible != _settings.OverlayVisible)
+        if (old.OverlayVisible != _settings.OverlayVisible)
         {
+            _desktopVisibility.Restore();
             if (_settings.OverlayVisible)
             {
                 _overlay.Show();
@@ -1058,6 +1062,12 @@ internal sealed partial class TrayAppContext : ApplicationContext
 
     private void ToggleOverlay()
     {
+        if (_desktopVisibility.Suspended)
+        {
+            var saved = _desktopVisibility.Restore()!.Value;
+            SetDesktopVisibility(true, saved.Memo);
+            return;
+        }
         bool show = !_overlay.Visible;
         if (show)
         {
@@ -1074,9 +1084,30 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _settings.Save();
     }
 
+    private void ToggleDesktopVisibility()
+    {
+        var target = _desktopVisibility.Toggle(_overlay.Visible, _memo.Visible);
+        SetDesktopVisibility(target.Overlay, target.Memo);
+    }
+
+    private void SetDesktopVisibility(bool overlay, bool memo)
+    {
+        if (overlay && !_overlay.Visible) _overlay.Show();
+        if (!overlay && _overlay.Visible) _overlay.Hide();
+        if (memo && !_memo.Visible && _overlay.Visible) _memo.Toggle();
+        if (!memo && _memo.Visible) _memo.Hide();
+        _overlayItem.Checked = _overlay.Visible;
+    }
+
     /// <summary>メモ欄を出し入れする。オーバーレイを隠しているときは、オーバーレイも出す（メモ欄はオーバーレイに付けて出すため）。</summary>
     private void ToggleMemo()
     {
+        if (_desktopVisibility.Suspended)
+        {
+            _desktopVisibility.Restore();
+            SetDesktopVisibility(true, true);
+            return;
+        }
         if (!_memo.Visible && !_overlay.Visible)
         {
             ToggleOverlay();
@@ -1136,6 +1167,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _countdownTick.Dispose();
         ClearTimerSound();
         _timerSoundTick.Dispose();
+        _desktopShortcut.Dispose();
         _settingsWatcher.Dispose();
         _shutdown.Cancel();
         _tray.Visible = false; // 先に消さないとトレイに残骸が残る
