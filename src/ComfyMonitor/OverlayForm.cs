@@ -2107,6 +2107,7 @@ internal sealed partial class OverlayForm : Form
 
     /// <summary>右クリックメニュー（トレイと共用）を開いている。サブメニューはこれが開いている間だけ出る。</summary>
     private bool MenuOpen => ContextMenuStrip is { IsDisposed: false, Visible: true };
+    internal bool CompanionUiOpen;
 
     private void TrackHover()
     {
@@ -2183,7 +2184,7 @@ internal sealed partial class OverlayForm : Form
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
-        _topmostKeeper ??= new TopmostKeeper(this, () => MenuOpen);
+        _topmostKeeper ??= new TopmostKeeper(this, () => MenuOpen || CompanionUiOpen);
     }
 
     protected override void Dispose(bool disposing)
