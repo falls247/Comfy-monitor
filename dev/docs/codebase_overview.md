@@ -124,7 +124,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | README の画像を作り直す | 一時的なテストで `OverlayForm` を作り、`UpdateView` に見本の値を渡す → `SettleBars` → `RenderFrame` を暗い背景に重ねて `assets/overlay.png` / `assets/overlay-preview.png` に保存する | 画面を撮ると、半透明の行の後ろにある画面や、生成した画像が写り込む。そのためアプリの描画処理で描く。プレビューの画像は見本のグラデーションにする。一時テストはコミットしない。STA のスレッドで動かす |
 | リリースの exe を作る | `build.bat release 1.6.1`（`-p:ReleaseVersion=1.6.1` を渡す）→ GitHub のリリース `v1.6.1` | 版を付けずに作ると、git のタグから決めた版（例 `1.6.0-2-gbb68c6a`、未コミットの変更があれば `-dirty`）になる。リリースの時点ではまだタグが無いので、必ず版を付ける。`AppVersionTests` |
 | メモ欄のボタンや履歴を変える | `MemoForm`（ボタン・キー操作）→ `MemoHistory`（履歴の件数・まとめ方）/ `MemoLayout` | `MemoHistoryTests` / `MemoLayoutTests` を直す。履歴はメモリにしか無い（再起動で消える） |
-| メモのタブバーを変える | `MemoTabBar`（描画・操作）→ `MemoTabBarLayout`（表示範囲・ヒット判定）→ `MemoForm` | 標準スクロールバーを出さず、3 テーマ・倍率・DPI に合わせる。`MemoTabBarTests` を確認する |
+| メモのタブバーを変える | `MemoTabBar`（描画・インライン名前変更・ドラッグ）→ `MemoTabBarLayout`（表示範囲・ヒット判定）→ `MemoForm` | 標準スクロールバーを出さず、3 テーマ・倍率・DPI に合わせる。IME 変換中の Enter は名前の確定に使わない。`MemoTabBarTests` / `MemoFormInteractionTests` を確認する |
 | タブの削除・復元やダイアログを変える | `MemoForm.DeleteTab` / `RestoreClosedTab` / `ShowCompanionDialog` → `OverlayForm.CompanionUiOpen` | 内容ありの削除は設定に関係なく確認。閉じたタブの履歴は終了時に消える。前面維持の競合とメニュー操作は `MemoFormInteractionTests` で確認する |
 | Markdown 表示を変える | `MemoMarkdown.Parse` → `MemoTextBox.RefreshMarkdownStyle` → `MemoForm.SetMarkdown` / `MemoTabs` | 原文の文字位置を使う。選択行は原文を表示し、コピー・カットは隠れた記号を含む原文を使う。IME の変換中は書式を更新しない。`MemoMarkdownTests` を直す |
 | Markdown の行頭記号を変える | `MemoMarkdown.Parse` → `MemoTextBox.DrawMarkdownMarkers` / `CheckboxBounds` → `MemoForm` の `CheckboxClicked` | 非選択行の記号は背景色で幅を保ち、水平線・丸印・チェックを描く。チェックのクリックは `TryToggleCheckbox` と `ApplyEdit` で原文を変更し、履歴と自動保存に通す。選択行は原文を表示する |
@@ -143,7 +143,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `QueueTrackerTests` | 途中で一時的にタイムアウトしても通知を取りこぼさない。流し切ったとき 1 回だけ通知する。再接続して 0 のときは通知しない |
 | `MemoTabsTests` | 旧メモの移行、元ファイルの保持、複数タブの保存と破損時の読み込み失敗 |
 | `MemoTabBarTests` | タブ列と追加ボタンの配置、はみ出し時の送り、拡大時のヒット判定 |
-| `MemoFormInteractionTests` | 実際のメモ欄・タブ・メニューと所有ダイアログを使い、前面表示、名前変更、削除確認、キャンセル、復元を検証する |
+| `MemoFormInteractionTests` | 実際のメモ欄・タブ・メニューと所有ダイアログを使い、インライン名前変更、IME、ドラッグと保存、各削除操作の確認表示と前面表示、編集中のタブ幅変更、未保存本文、キャンセル、復元を検証する |
 | `MemoMarkdownTests` | 対応記法・選択行・原文の保持とコピー・カット |
 | `OverlayColorTests` | 温度の警告色、サイバーパンクの四隅の透過、SF枠の左右の装飾（内側の二重線・四隅のブラケット・辺中央の太線）の対称性。本体とメモ欄は `ThemePadding` と `FramePath` を共有する。標準以外は高さ調整用パネルを隠し、メモ欄の外側寄りの枠内でドラッグを受ける |
 | `PreviewTests` | output 画像を優先し、無ければ temp を使う。縦横比を保って枠に収める。スライドは最後から最初に戻る |

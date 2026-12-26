@@ -142,6 +142,14 @@ internal sealed class MemoForm : Form
         _tabStrip.AddRequested += AddTab;
         _tabStrip.SelectRequested += SelectTab;
         _tabStrip.RenameRequested += RenameTab;
+        _tabStrip.RenameCommitted += (index, name) =>
+        {
+            if (index < 0 || index >= _tabs.Tabs.Count || string.IsNullOrWhiteSpace(name)) return;
+            _tabs.Tabs[index].Name = name.Trim();
+            RebuildTabs();
+            MarkDirty();
+        };
+        _tabStrip.ReorderRequested += ReorderTab;
         _tabStrip.DeleteRequested += DeleteTab;
         _tabStrip.MenuRequested += (index, point) =>
         {
@@ -479,13 +487,18 @@ internal sealed class MemoForm : Form
     private void RenameTab(int index)
     {
         if (index < 0 || index >= _tabs.Tabs.Count) return;
-        using var dialog = new Form { Text = "タブ名を変更", StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, ClientSize = new Size(320, 85) };
-        using var input = new TextBox { Left = 10, Top = 10, Width = 300, Text = _tabs.Tabs[index].Name, MaxLength = 100 };
-        using var ok = new Button { Text = "OK", DialogResult = DialogResult.OK, Left = 154, Top = 44, Width = 75 };
-        using var cancel = new Button { Text = "キャンセル", DialogResult = DialogResult.Cancel, Left = 235, Top = 44, Width = 75 };
-        dialog.Controls.AddRange([input, ok, cancel]); dialog.AcceptButton = ok; dialog.CancelButton = cancel;
-        if (ShowCompanionDialog(dialog) != DialogResult.OK || string.IsNullOrWhiteSpace(input.Text)) return;
-        _tabs.Tabs[index].Name = input.Text.Trim();
+        SelectTab(index);
+        _tabStrip.BeginRename(index);
+    }
+
+    private void ReorderTab(int from, int to)
+    {
+        if (from < 0 || from >= _tabs.Tabs.Count || to < 0 || to >= _tabs.Tabs.Count || from == to) return;
+        var selected = ActiveTab;
+        var tab = _tabs.Tabs[from];
+        _tabs.Tabs.RemoveAt(from);
+        _tabs.Tabs.Insert(to, tab);
+        _tabs.Selected = _tabs.Tabs.IndexOf(selected);
         RebuildTabs();
         MarkDirty();
     }
@@ -790,6 +803,7 @@ internal sealed class MemoForm : Form
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
         if (keyData == (Keys.Control | Keys.Shift | Keys.T)) { RestoreClosedTab(); return true; }
+        if (keyData == Keys.F2) { RenameTab(_tabs.Selected); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
 

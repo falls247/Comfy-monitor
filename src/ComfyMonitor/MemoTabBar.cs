@@ -14,10 +14,22 @@ internal sealed class MemoTabBar : Control
     private int _hover = -1;
     private Point _mouse = new(-1, -1);
     private bool _revealSelected;
+    private MemoTabNameBox? _editor;
+    private int _editIndex = -1;
+    private int _pressedTab = -1;
+    private Point _pressPoint;
+    private bool _dragging;
+    private int _dropSlot = -1;
+    private int _renameClickTarget = -1;
+    private Rectangle _renameClickBounds;
+    private MouseButtons _renameClickButton;
+    private bool _renameClickClose;
 
     public event Action? AddRequested;
     public event Action<int>? SelectRequested;
     public event Action<int>? RenameRequested;
+    public event Action<int, string>? RenameCommitted;
+    public event Action<int, int>? ReorderRequested;
     public event Action<int>? DeleteRequested;
     public event Action<int, Point>? MenuRequested;
 
@@ -42,6 +54,47 @@ internal sealed class MemoTabBar : Control
 
     private float Factor => (float)(_scale * _dpi / 96.0);
     private Font CreateTabFont() => new("Yu Gothic UI", (float)(9 * _scale), FontStyle.Regular, GraphicsUnit.Point);
+
+    internal void BeginRename(int index)
+    {
+        if (index < 0 || index >= _names.Length) return;
+        FinishRename(true);
+        _editIndex = index;
+        _revealSelected = true;
+        var layout = CurrentLayout();
+        var rect = Rectangle.Intersect(layout.Tabs[index], layout.View);
+        if (_names.Length > 1)
+            rect.Width = Math.Max(0, Math.Min(rect.Right, CloseRect(layout.Tabs[index]).Left) - rect.Left);
+        int pad = Math.Max(2, (int)Math.Round(4 * Factor));
+        rect.Inflate(-pad, -Math.Max(1, (int)Math.Round(2 * Factor)));
+        if (rect.Width <= 0 || rect.Height <= 0) { _editIndex = -1; return; }
+        _editor = new MemoTabNameBox { Text = _names[index], MaxLength = 100, BorderStyle = BorderStyle.None,
+            Font = CreateTabFont(), BackColor = _theme switch { OverlayTheme.SciFi => Color.FromArgb(12, 43, 57), OverlayTheme.Cyberpunk => Color.FromArgb(45, 12, 48), _ => Color.FromArgb(51, 51, 58) },
+            ForeColor = Color.White, Bounds = rect };
+        _editor.CommitRequested += () => FinishRename(true);
+        _editor.CancelRequested += () => FinishRename(false);
+        _editor.LostFocus += (_, _) => FinishRename(true);
+        Controls.Add(_editor);
+        _editor.BringToFront();
+        _editor.SelectAll();
+        _editor.Focus();
+    }
+
+    internal void FinishRename(bool commit)
+    {
+        if (_editor is null) return;
+        var editor = _editor;
+        int index = _editIndex;
+        string name = editor.Text;
+        _editor = null;
+        _editIndex = -1;
+        Controls.Remove(editor);
+        var font = editor.Font;
+        editor.Dispose();
+        font.Dispose();
+        if (commit && !string.IsNullOrWhiteSpace(name)) RenameCommitted?.Invoke(index, name);
+        Invalidate();
+    }
 
     private MemoTabBarLayout LayoutFor(Graphics g)
     {
@@ -101,6 +154,13 @@ internal sealed class MemoTabBar : Control
                 DrawGlyph(g, "×", font, i == _hover ? accent : Color.FromArgb(180, 185, 195), CloseRect(rect));
         }
         g.Restore(state);
+        if (_dragging && _dropSlot >= 0)
+        {
+            int x = _dropSlot == layout.Tabs.Length ? layout.Tabs[^1].Right : layout.Tabs[_dropSlot].Left;
+            x = Math.Clamp(x, layout.View.Left, layout.View.Right);
+            using var marker = new Pen(accent, Math.Max(2, 2 * Factor));
+            g.DrawLine(marker, x, 2, x, Height - 2);
+        }
         DrawGlyph(g, "+", font, layout.Add.Contains(_mouse) ? accent : Color.FromArgb(175, 180, 190), layout.Add);
         if (layout.Overflow)
         {
@@ -133,7 +193,62 @@ internal sealed class MemoTabBar : Control
         base.OnMouseMove(e);
         _mouse = e.Location;
         var layout = CurrentLayout();
+        if (_pressedTab >= 0)
+        {
+            var threshold = new Rectangle(_pressPoint.X - SystemInformation.DragSize.Width / 2, _pressPoint.Y - SystemInformation.DragSize.Height / 2, SystemInformation.DragSize.Width, SystemInformation.DragSize.Height);
+            if (!threshold.Contains(e.Location)) _dragging = true;
+            if (_dragging)
+            {
+                if (layout.Overflow && e.X <= layout.View.Left) _offset = Math.Max(0, _offset - Math.Max(1, Height));
+                else if (layout.Overflow && e.X >= layout.View.Right) _offset += Math.Max(1, Height);
+                layout = CurrentLayout();
+                _dropSlot = layout.Tabs.Length;
+                for (int i = 0; i < layout.Tabs.Length; i++)
+                    if (e.X < layout.Tabs[i].Left + layout.Tabs[i].Width / 2) { _dropSlot = i; break; }
+            }
+        }
         _hover = layout.HitTab(e.Location);
+        Invalidate();
+    }
+
+    protected override void OnMouseDown(MouseEventArgs e)
+    {
+        base.OnMouseDown(e);
+        _renameClickTarget = -1;
+        if (_editor is not null)
+        {
+            var before = CurrentLayout();
+            int target = before.HitTab(e.Location);
+            if (target >= 0)
+            {
+                _renameClickTarget = target;
+                _renameClickBounds = Rectangle.Intersect(before.Tabs[target], before.View);
+                _renameClickButton = e.Button;
+                _renameClickClose = _names.Length > 1 && CloseRect(before.Tabs[target]).Contains(e.Location);
+            }
+            FinishRename(true);
+        }
+        _pressedTab = -1;
+        _dragging = false;
+        _dropSlot = -1;
+        if (e.Button != MouseButtons.Left || e.Clicks != 1) return;
+        var layout = CurrentLayout();
+        int index = layout.HitTab(e.Location);
+        if (index >= 0 && (_names.Length <= 1 || !CloseRect(layout.Tabs[index]).Contains(e.Location)))
+        {
+            _pressedTab = index;
+            _pressPoint = e.Location;
+            Capture = true;
+        }
+    }
+
+    protected override void OnMouseCaptureChanged(EventArgs e)
+    {
+        base.OnMouseCaptureChanged(e);
+        if (Capture) return;
+        _pressedTab = -1;
+        _dragging = false;
+        _dropSlot = -1;
         Invalidate();
     }
 
@@ -158,6 +273,26 @@ internal sealed class MemoTabBar : Control
     protected override void OnMouseUp(MouseEventArgs e)
     {
         base.OnMouseUp(e);
+        if (_dragging && e.Button == MouseButtons.Left)
+        {
+            int from = _pressedTab;
+            int to = _dropSlot > from ? _dropSlot - 1 : _dropSlot;
+            _dragging = false; _pressedTab = -1; _dropSlot = -1; Capture = false;
+            Invalidate();
+            if (from >= 0 && to >= 0) ReorderRequested?.Invoke(from, to);
+            return;
+        }
+        _pressedTab = -1;
+        Capture = false;
+        int originalTarget = _renameClickTarget;
+        _renameClickTarget = -1;
+        if (originalTarget >= 0 && e.Button == _renameClickButton && _renameClickBounds.Contains(e.Location))
+        {
+            if (e.Button == MouseButtons.Right) MenuRequested?.Invoke(originalTarget, e.Location);
+            else if (e.Button == MouseButtons.Middle || (e.Button == MouseButtons.Left && _renameClickClose)) DeleteRequested?.Invoke(originalTarget);
+            else if (e.Button == MouseButtons.Left && e.Clicks == 1) SelectRequested?.Invoke(originalTarget);
+            return;
+        }
         var layout = CurrentLayout();
         if (e.Button == MouseButtons.Left && e.Clicks == 1)
         {
@@ -183,6 +318,26 @@ internal sealed class MemoTabBar : Control
         var layout = CurrentLayout();
         int index = layout.HitTab(e.Location);
         if (index >= 0 && (_names.Length <= 1 || !CloseRect(layout.Tabs[index]).Contains(e.Location))) RenameRequested?.Invoke(index);
+    }
+}
+
+/// <summary>IME 変換中の Enter は入力欄の確定に使う。</summary>
+internal sealed class MemoTabNameBox : TextBox
+{
+    private bool _composing;
+    public event Action? CommitRequested;
+    public event Action? CancelRequested;
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == 0x010D) _composing = true;
+        if (m.Msg == 0x010E) _composing = false;
+        base.WndProc(ref m);
+    }
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (!_composing && keyData == Keys.Enter) { CommitRequested?.Invoke(); return true; }
+        if (!_composing && keyData == Keys.Escape) { CancelRequested?.Invoke(); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
     }
 }
 
