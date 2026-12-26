@@ -17,7 +17,7 @@ internal sealed record MemoButton(string Glyph, string Tip, bool Enabled, Action
 /// 透過：オーバーレイと同じ透過度を窓全体にかける（Form.Opacity）。子のコントロールを置く窓はピクセルごとのα値を持てないので、
 /// 文字も同じだけ透ける。読めなくならないよう <see cref="MinOpacity"/> より薄くはしない。
 /// スクロールバーは Windows 標準の白いものが浮くので出さず、細いバーを自前で描く。
-/// 内容は %APPDATA%\ComfyMonitor\memo.txt に保存し、次に起動したときも残す。高さは settings.json の MemoHeight。
+/// 内容は %APPDATA%\ComfyMonitor\memos.json に保存し、次に起動したときも残す。高さは settings.json の MemoHeight。
 /// </summary>
 internal sealed class MemoForm : Form
 {
@@ -55,7 +55,14 @@ internal sealed class MemoForm : Form
     public event EventHandler<bool>? MarkdownChanged;
     private bool _copiedMark; // コピーした直後、少しの間だけコピーのボタンを印に変える
 
-    private readonly MemoHistory _history = new();
+    private readonly MemoTabs _tabs;
+    private readonly string _memoDirectory;
+    private readonly Stack<(MemoTab Tab, int Index)> _closedTabs = new();
+    private ContextMenuStrip? _tabMenu;
+    internal ContextMenuStrip? TabMenu => _tabMenu;
+    private MemoTab ActiveTab => _tabs.Tabs[_tabs.Selected];
+    private MemoHistory _history => ActiveTab.History;
+    private readonly MemoTabBar _tabStrip;
     private readonly Stopwatch _clock = Stopwatch.StartNew();
     private readonly System.Windows.Forms.Timer _saveTimer = new() { Interval = 1000 };
     private readonly System.Windows.Forms.Timer _copiedTimer = new() { Interval = 700 };
@@ -78,9 +85,11 @@ internal sealed class MemoForm : Form
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool ConfirmClear { get; set; } = true;
 
-    public MemoForm(OverlayForm anchor, int height, double opacity, double scale)
+    public MemoForm(OverlayForm anchor, int height, double opacity, double scale, bool legacyMarkdown = false, string? memoDirectory = null)
     {
         _anchor = anchor;
+        _memoDirectory = memoDirectory ?? AppSettings.Directory;
+        _tabs = MemoTabs.Load(_memoDirectory, legacyMarkdown);
         _height = Math.Max(MinHeight, height);
         FormBorderStyle = FormBorderStyle.None;
         ShowInTaskbar = false;
@@ -129,6 +138,33 @@ internal sealed class MemoForm : Form
         _grip.MouseUp += OnGripUp;
 
         _body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 4, 2, 4), BackColor = Back };
+        _tabStrip = new MemoTabBar();
+        _tabStrip.AddRequested += AddTab;
+        _tabStrip.SelectRequested += SelectTab;
+        _tabStrip.RenameRequested += RenameTab;
+        _tabStrip.RenameCommitted += (index, name) =>
+        {
+            if (index < 0 || index >= _tabs.Tabs.Count || string.IsNullOrWhiteSpace(name)) return;
+            _tabs.Tabs[index].Name = name.Trim();
+            RebuildTabs();
+            MarkDirty();
+        };
+        _tabStrip.ReorderRequested += ReorderTab;
+        _tabStrip.DeleteRequested += DeleteTab;
+        _tabStrip.MenuRequested += (index, point) =>
+        {
+            var menu = new ContextMenuStrip();
+            _tabMenu = menu;
+            menu.Items.Add("名前を変更", null, (_, _) => BeginInvoke((Action)(() => RenameTab(index))));
+            var delete = menu.Items.Add("削除", null, (_, _) => BeginInvoke((Action)(() => DeleteTab(index))));
+            delete.Enabled = _tabs.Tabs.Count > 1;
+            var restore = menu.Items.Add("閉じたタブを復元", null, (_, _) => BeginInvoke((Action)RestoreClosedTab));
+            restore.Enabled = _closedTabs.Count > 0;
+            _anchor.CompanionUiOpen = true;
+            menu.Closed += (_, _) => { _tabMenu = null; _anchor.CompanionUiOpen = false; BeginInvoke((Action)menu.Dispose); };
+            menu.Show(_tabStrip, point);
+        };
+        _body.Controls.Add(_tabStrip);
         _body.Controls.Add(_box);
         _body.Controls.Add(_scroll);
         _body.MouseDown += OnGripDown;
@@ -159,9 +195,11 @@ internal sealed class MemoForm : Form
         };
 
         _suppress = true;
-        _box.Text = MemoStore.Load();
+        _box.Text = ActiveTab.Text;
         _suppress = false;
         _current = Snapshot();
+        SetMarkdown(ActiveTab.Markdown);
+        RebuildTabs();
 
         _anchor.LocationChanged += (_, _) => Reposition();
         _anchor.SizeChanged += (_, _) => Reposition();
@@ -226,6 +264,7 @@ internal sealed class MemoForm : Form
         _box.RefreshMarkdownStyle();
         Reposition();
         LayoutBody();
+        RebuildTabs();
     }
 
     /// <summary>
@@ -265,6 +304,7 @@ internal sealed class MemoForm : Form
         bool classic = theme == OverlayTheme.Classic;
         Color accent = theme == OverlayTheme.Cyberpunk ? Color.DeepPink : Color.Turquoise;
         BackColor = _body.BackColor = _box.BackColor = _scroll.BackColor = OverlayForm.ThemeBackground(theme);
+        _tabStrip.BackColor = _body.BackColor;
         _box.ForeColor = classic ? Color.Gainsboro : Color.White;
         _grip.Visible = classic;
         _body.Cursor = Cursors.Default;
@@ -274,6 +314,7 @@ internal sealed class MemoForm : Form
         UpdateFrameRegion();
         _body.Invalidate(true);
         _box.RefreshMarkdownStyle();
+        RebuildTabs();
     }
 
     private void UpdateFrameRegion()
@@ -365,21 +406,116 @@ internal sealed class MemoForm : Form
     private void ToggleMarkdown()
     {
         SetMarkdown(!_markdown);
+        ActiveTab.Markdown = _markdown;
+        MarkDirty();
         MarkdownChanged?.Invoke(this, _markdown);
         FocusBox();
+    }
+
+    private void RebuildTabs()
+    {
+        _tabStrip.UpdateTabs(_tabs.Tabs.Select(t => t.Name).ToArray(), _tabs.Selected, _theme, _scale, DeviceDpi);
+    }
+
+    private void SelectTab(int index)
+    {
+        if (index == _tabs.Selected || index < 0 || index >= _tabs.Tabs.Count) return;
+        ActiveTab.Text = _box.Text;
+        ActiveTab.State = Snapshot();
+        ActiveTab.Scroll = _box.GetScrollPosition();
+        _tabs.Selected = index;
+        var tab = ActiveTab;
+        SetTextSilently(tab.Text);
+        int start = Math.Clamp(tab.State.SelectionStart, 0, tab.Text.Length);
+        _box.Select(start, Math.Clamp(tab.State.SelectionLength, 0, tab.Text.Length - start));
+        _current = Snapshot();
+        SetMarkdown(tab.Markdown);
+        _box.SetScrollPosition(tab.Scroll);
+        UpdateScrollBar();
+        RebuildTabs();
+        MarkDirty();
+        FocusBox();
+    }
+
+    private void AddTab()
+    {
+        _tabs.Tabs.Add(new MemoTab { Name = $"メモ {_tabs.Tabs.Count + 1}" });
+        SelectTab(_tabs.Tabs.Count - 1);
+    }
+
+    private void DeleteTab(int index)
+    {
+        if (_tabs.Tabs.Count <= 1 || index < 0 || index >= _tabs.Tabs.Count) return;
+        var tab = _tabs.Tabs[index];
+        if (index == _tabs.Selected) { tab.Text = _box.Text; tab.State = Snapshot(); tab.Scroll = _box.GetScrollPosition(); }
+        if (tab.Text.Length > 0 && !ConfirmTabDelete(tab.Name)) return;
+        if (index == _tabs.Selected) SelectTab(index == 0 ? 1 : index - 1);
+        _closedTabs.Push((tab, index));
+        _tabs.Tabs.RemoveAt(index);
+        if (index < _tabs.Selected) _tabs.Selected--;
+        RebuildTabs();
+        MarkDirty();
+    }
+
+    private void RestoreClosedTab()
+    {
+        if (!_closedTabs.TryPop(out var closed)) return;
+        int index = Math.Clamp(closed.Index, 0, _tabs.Tabs.Count);
+        _tabs.Tabs.Insert(index, closed.Tab);
+        if (_tabs.Selected >= index) _tabs.Selected++;
+        SelectTab(index);
+    }
+
+    private DialogResult ShowCompanionDialog(Form dialog)
+    {
+        dialog.TopMost = true;
+        _anchor.CompanionUiOpen = true;
+        try { return dialog.ShowDialog(this); }
+        finally { _anchor.CompanionUiOpen = false; }
+    }
+
+    private bool ConfirmTabDelete(string name)
+    {
+        using var dialog = new Form { Text = "タブの削除", StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog, MinimizeBox = false, MaximizeBox = false, ShowInTaskbar = false, ClientSize = new Size(360, 115) };
+        using var label = new Label { Left = 12, Top = 12, Width = 335, Height = 48, Text = $"「{name}」を閉じる？\n閉じたタブは Ctrl+Shift+T で復元できる。" };
+        using var ok = new Button { Text = "削除", DialogResult = DialogResult.OK, Left = 190, Top = 75, Width = 75 };
+        using var cancel = new Button { Text = "キャンセル", DialogResult = DialogResult.Cancel, Left = 275, Top = 75, Width = 75 };
+        dialog.Controls.AddRange([label, ok, cancel]); dialog.AcceptButton = cancel; dialog.CancelButton = cancel;
+        return ShowCompanionDialog(dialog) == DialogResult.OK;
+    }
+
+    private void RenameTab(int index)
+    {
+        if (index < 0 || index >= _tabs.Tabs.Count) return;
+        SelectTab(index);
+        _tabStrip.BeginRename(index);
+    }
+
+    private void ReorderTab(int from, int to)
+    {
+        if (from < 0 || from >= _tabs.Tabs.Count || to < 0 || to >= _tabs.Tabs.Count || from == to) return;
+        var selected = ActiveTab;
+        var tab = _tabs.Tabs[from];
+        _tabs.Tabs.RemoveAt(from);
+        _tabs.Tabs.Insert(to, tab);
+        _tabs.Selected = _tabs.Tabs.IndexOf(selected);
+        RebuildTabs();
+        MarkDirty();
     }
 
     private void LayoutBody()
     {
         var p = _body.Padding;
         int w = _body.ClientSize.Width - p.Horizontal - ScrollBarWidth - ScrollBarGap;
-        int h = _body.ClientSize.Height - p.Vertical;
+        int tabHeight = Math.Max(1, (int)Math.Round(23 * _scale * DeviceDpi / 96.0));
+        int h = _body.ClientSize.Height - p.Vertical - tabHeight;
         if (w <= 0 || h <= 0)
         {
             return;
         }
 
-        var box = new Rectangle(p.Left, p.Top, w, h);
+        _tabStrip.Bounds = new Rectangle(p.Left, p.Top, Math.Max(0, _body.ClientSize.Width - p.Horizontal), tabHeight);
+        var box = new Rectangle(p.Left, p.Top + tabHeight, w, h);
         if (_box.Bounds != box)
         {
             _box.Bounds = box;
@@ -664,6 +800,13 @@ internal sealed class MemoForm : Form
         }
     }
 
+    protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+    {
+        if (keyData == (Keys.Control | Keys.Shift | Keys.T)) { RestoreClosedTab(); return true; }
+        if (keyData == Keys.F2) { RenameTab(_tabs.Selected); return true; }
+        return base.ProcessCmdKey(ref msg, keyData);
+    }
+
     private void OnTextChanged()
     {
         if (_suppress)
@@ -689,6 +832,12 @@ internal sealed class MemoForm : Form
         _current = Snapshot();
         PublishButtons();
         UpdateScrollBar();
+        ActiveTab.Text = _box.Text;
+        MarkDirty();
+    }
+
+    private void MarkDirty()
+    {
         _dirty = true;
         _saveTimer.Stop();
         _saveTimer.Start(); // 入力が 1 秒止まったら保存する
@@ -701,8 +850,8 @@ internal sealed class MemoForm : Form
         _saveTimer.Stop();
         if (_dirty)
         {
-            _dirty = false;
-            MemoStore.Save(_box.Text);
+            try { _tabs.Save(_memoDirectory); _dirty = false; }
+            catch (Exception ex) { AppLog.Write($"memo: 保存できなかった（{ex.Message}）"); }
         }
     }
 
@@ -1345,40 +1494,5 @@ internal sealed class MemoScrollBar : Control
     {
         base.OnMouseUp(e);
         _dragging = false;
-    }
-}
-
-/// <summary>メモの内容の保存先（%APPDATA%\ComfyMonitor\memo.txt）。settings.json に入れないのは、入力のたびに設定の再読み込みが走らないようにするため。</summary>
-internal static class MemoStore
-{
-    public static string FilePath => Path.Combine(AppSettings.Directory, "memo.txt");
-
-    public static string Load()
-    {
-        try
-        {
-            return File.Exists(FilePath) ? File.ReadAllText(FilePath) : "";
-        }
-        catch (Exception ex)
-        {
-            AppLog.Write($"memo: 読めなかった（{ex.Message}）");
-            return "";
-        }
-    }
-
-    /// <summary>書きかけで落ちても前の内容が壊れないよう、一時ファイルに書いてから置き換える。</summary>
-    public static void Save(string text)
-    {
-        try
-        {
-            Directory.CreateDirectory(AppSettings.Directory);
-            string tmp = FilePath + ".tmp";
-            File.WriteAllText(tmp, text);
-            File.Move(tmp, FilePath, overwrite: true);
-        }
-        catch (Exception ex)
-        {
-            AppLog.Write($"memo: 保存できなかった（{ex.Message}）");
-        }
     }
 }
