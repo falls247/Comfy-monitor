@@ -521,8 +521,8 @@ public class NotificationSoundTests
     [Theory]
     [InlineData("", false, null)]                                   // Windows 既定
     [InlineData(" NONE ", true, null)]                              // 鳴らさない
-    [InlineData("chimes.wav", true, @"C:\Windows\Media\chimes.wav")] // Media のファイル名
-    [InlineData(@"D:\snd\bell.wav", true, @"D:\snd\bell.wav")]      // 絶対パス
+    [InlineData("chimes.wav", false, @"C:\Windows\Media\chimes.wav")] // Media のファイル名
+    [InlineData(@"D:\snd\bell.wav", false, @"D:\snd\bell.wav")]      // 絶対パス
     [InlineData("missing.wav", false, null)]                        // 見つからなければ Windows 既定に戻す
     public void Resolve_MapsSettingToChoice(string setting, bool silent, string? file)
     {

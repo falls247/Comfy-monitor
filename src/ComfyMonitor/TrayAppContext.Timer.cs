@@ -31,6 +31,13 @@ internal sealed partial class TrayAppContext
         UpdateTimerSound();
     }
 
+    private void DismissNotificationSound()
+    {
+        _timerAlarmActive = false;
+        _timerSoundTick.Stop();
+        NotificationSound.Stop();
+    }
+
     private void TickCountdown()
     {
         long now = TimerNow;
