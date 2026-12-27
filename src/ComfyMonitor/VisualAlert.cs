@@ -35,16 +35,21 @@ internal static class AlertWave
 
 /// <summary>
 /// 視覚通知の状態（UI 非依存）。原因は 3 つで、別々に持つ。
-/// ・タイマー完了：フラッシュ（解除するまで続く）
+/// ・タイマー完了・時刻アラーム：フラッシュ
 /// ・タイマーの残り 3 秒以下：パルス（残り時間がある間だけ）
-/// ・ComfyUI などの通知：パルス（解除するまで続く）
+/// ・ComfyUI の通知：パルス
+/// フラッシュと ComfyUI のパルスは発報時刻を別々に持ち、継続時間を適用する。
 /// 同時に起きても重ねない（フラッシュを優先し、ほかはパルス 1 つ）。<see cref="Dismiss"/>（本体のクリック）でまとめて消す。
 /// </summary>
 internal sealed class VisualAlert
 {
+    public static ReadOnlySpan<int> DurationChoicesSec => [0, 1, 3, 5, 10, 30];
+    public static int NormalizeDuration(int seconds) => DurationChoicesSec.Contains(seconds) ? seconds : 0;
+
     private long? _flashFrom;
     private long? _pulseFrom;
-    private bool _external;
+    private long? _externalFrom;
+    private long _durationMs;
     private bool _warning;
     private bool _warningDismissed;
     private bool _enabled = true;
@@ -60,12 +65,45 @@ internal sealed class VisualAlert
             {
                 _flashFrom = null;
                 _pulseFrom = null;
-                _external = false;
+                _externalFrom = null;
             }
         }
     }
 
-    private bool PulseWanted => _external || (_warning && !_warningDismissed);
+    private bool PulseWanted => _externalFrom is not null || (_warning && !_warningDismissed);
+
+    public long? NextExpiryMs
+    {
+        get
+        {
+            if (_durationMs == 0) return null;
+            long? first = _flashFrom is long flash && _externalFrom is long external
+                ? Math.Min(flash, external)
+                : _flashFrom ?? _externalFrom;
+            return first + _durationMs;
+        }
+    }
+
+    public bool TimerFlashActive(long nowMs) => _flashFrom is long start && !IsExpired(start, nowMs);
+
+    /// <returns>フラッシュが期限切れになった場合は true。</returns>
+    public bool Expire(long nowMs)
+    {
+        if (_externalFrom is long external && IsExpired(external, nowMs)) _externalFrom = null;
+        if (_flashFrom is not long flash || !IsExpired(flash, nowMs)) return false;
+        _flashFrom = null;
+        return true;
+    }
+
+    public bool SetDuration(int seconds, long nowMs)
+    {
+        // 変更前の期限を過ぎていた通知は、設定を延ばしても復活させない。
+        bool flashExpired = Expire(nowMs);
+        _durationMs = NormalizeDuration(seconds) * 1000L;
+        return Expire(nowMs) || flashExpired;
+    }
+
+    private bool IsExpired(long startMs, long nowMs) => _durationMs > 0 && nowMs - startMs >= _durationMs;
 
     public AlertKind Kind =>
         !_enabled ? AlertKind.None
@@ -97,11 +135,19 @@ internal sealed class VisualAlert
         }
 
         bool was = PulseWanted;
-        _external = true;
+        _externalFrom = nowMs;
         if (!was)
         {
             _pulseFrom = nowMs;
         }
+    }
+
+    /// <summary>キューの再開で ComfyUI のパルスだけを解除する。</summary>
+    public bool ClearExternal()
+    {
+        if (_externalFrom is null) return false;
+        _externalFrom = null;
+        return true;
     }
 
     /// <summary>残り 3 秒以下を数えている最中か。解除した後は、一度外れるまで出し直さない。</summary>
@@ -136,7 +182,7 @@ internal sealed class VisualAlert
         }
 
         _flashFrom = null;
-        _external = false;
+        _externalFrom = null;
         _warningDismissed = _warning;
         return true;
     }

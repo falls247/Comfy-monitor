@@ -1028,7 +1028,7 @@ internal sealed partial class OverlayForm : Form
             CancelTimerPress();
         }
 
-        UpdateAlertTimer(); // 隠している間は明滅を描かない
+        RefreshAlert(); // 隠している間は視覚通知の期限だけを追う
         UpdateClockTimer(); // 隠している間は時刻を描き直さない
         RebuildClockRow();
         Render(); // 非表示の間は描画していないので、表示した時に最新の状態を描く

@@ -103,8 +103,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
 
         _countdown = new CountdownTimer(TimeSpan.FromSeconds(settings.TimerSeconds));
         _countdownTick.Tick += (_, _) => TickCountdown();
-        _timerSoundTick.Tick += (_, _) => NotificationSound.Play(
-            NotificationSound.Resolve(_settings.SoundTimerDone, NotificationSound.MediaDirectory, File.Exists));
+        _timerSoundTick.Tick += (_, _) => RepeatTimerSound();
         _showTimerItem = new ToolStripMenuItem("タイマーを表示", null, (_, _) => ToggleTimer());
         _timerLargeItem = new ToolStripMenuItem("　タイマーを大きく表示（2 倍の文字）", null, (_, _) => ToggleTimerLarge());
         rowsMenu.DropDownItems.Insert(rowsMenu.DropDownItems.IndexOf(clockLargeItem) + 1, _showTimerItem);
@@ -271,6 +270,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _overlay.SetHoverCompanion(_memo);
         _desktopShortcut = new ShowDesktopShortcut(_overlay, ToggleDesktopVisibility);
         _overlay.TimerButtonPressed += (_, e) => OnTimerButton(e.Button, e.Steps);
+        _overlay.TimerFlashExpired += (_, _) => ClearTimerSound();
         _overlay.TimerResetOnClick = ResetElapsedTimerOnClick;
         _overlay.WidthCommitted += (_, chars) =>
         {
@@ -328,6 +328,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
         try
         {
             int? queue = await _comfy.GetQueueRemainingAsync();
+            if (queue > 0) _overlay.ClearExternalAlert();
 
             // max_items=1 なので応答は小さい。未接続中は直前の値を表示し続ける
             if (queue is not null)

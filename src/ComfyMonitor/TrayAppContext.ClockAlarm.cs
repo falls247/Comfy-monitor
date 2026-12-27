@@ -35,7 +35,7 @@ internal sealed partial class TrayAppContext
         _overlay.AlertTimerCompleted();
         _timerAlarmActive = _settings.VisualAlerts;
         BalloonNotifier.Show(_tray, 5000, "時刻アラーム", $"設定時刻 {scheduled:HH:mm:ss} になった",
-            ToolTipIcon.Info, _settings.SoundTimerDone);
+            ToolTipIcon.Info, _settings.SoundTimerDone, timerLoop: ShouldLoopTimerSound);
         UpdateTimerSound();
     }
 

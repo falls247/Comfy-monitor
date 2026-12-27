@@ -35,6 +35,7 @@ internal sealed class AppSettings
     public bool TimerLarge { get; set; } = false; // タイマーの行を倍の高さ（大きな数字）にする
     public int TimerSeconds { get; set; } = 300; // 最後に設定したタイマーの時間（秒）。リセットで戻る先
     public bool VisualAlerts { get; set; } = true; // 視覚通知（パルス・フラッシュ）を使う
+    public int VisualAlertDurationSec { get; set; } = 0; // 0 は永続
     public bool LoopTimerSound { get; set; } = false; // タイマー完了のフラッシュ中は通知音を繰り返す
     public bool PulseOnQueueDone { get; set; } = false; // キュー完了の通知でオーバーレイをパルスさせる
     public bool PulseOnCoolDown { get; set; } = false;
@@ -118,6 +119,7 @@ internal sealed class AppSettings
         var back = OverlayMode.Parse(FocusReturnMode);
         FocusReturnMode = (back == ComfyMonitor.DisplayMode.TimerOnly ? ComfyMonitor.DisplayMode.Selected : back).ToString();
         TimerSeconds = Math.Clamp(TimerSeconds, 0, (int)CountdownTimer.MaxSetTime.TotalSeconds);
+        VisualAlertDurationSec = VisualAlert.NormalizeDuration(VisualAlertDurationSec);
         SoundTimerDone = SoundTimerDone?.Trim() ?? "";
         HoverDelayMs = Math.Clamp(HoverDelayMs, 0, 10_000);
         ShowDisks = ShowDisks?.Where(k => !string.IsNullOrWhiteSpace(k)).Distinct().ToArray() ?? [];
