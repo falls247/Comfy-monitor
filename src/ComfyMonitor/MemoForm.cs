@@ -919,6 +919,7 @@ internal sealed class MemoTextBox : RichTextBox
     private int _dragAnchor;
     private int _previousStart, _previousEnd;
     private (int Start, int End)? _formattedLines;
+    private (int Start, int End)? _compositionLines;
     internal bool IsImeComposing => _imeComposing;
     private List<MarkdownSpan> _markdownSpans = [];
     private string? _formattedText;
@@ -1013,8 +1014,11 @@ internal sealed class MemoTextBox : RichTextBox
     protected override void OnTextChanged(EventArgs e)
     {
         if (_formatting) return;
-        _markdownSpans.Clear();
-        _formattedText = null;
+        if (!_imeComposing)
+        {
+            _markdownSpans.Clear();
+            _formattedText = null;
+        }
         if (_markdown && IsHandleCreated) Invalidate();
         base.OnTextChanged(e);
         _formattedLines = null;
@@ -1097,8 +1101,9 @@ internal sealed class MemoTextBox : RichTextBox
 
     private void RefreshMarkdown()
     {
-        if (_selecting || _shiftSelecting) { _formatDeferred = true; return; }
+        if (_selecting || _shiftSelecting || _imeComposing) { _formatDeferred = true; return; }
         if (!IsHandleCreated || _formatting) return;
+        _formatDeferred = false;
         _formatting = true;
         int selectionStart = SelectionStart, selectionLength = SelectionLength;
         Point scroll = GetScrollPosition();
@@ -1167,17 +1172,46 @@ internal sealed class MemoTextBox : RichTextBox
         }
     }
 
+    internal IEnumerable<MarkdownSpan> GetMarkdownMarkers(string source)
+    {
+        if (!_markdown || _formatting || _formattedText is not { } formattedText) yield break;
+
+        int offset = 0;
+        (int Start, int End)? changedLines = null;
+        if (source != formattedText)
+        {
+            if (!_imeComposing || _compositionLines is not { } lines) yield break;
+
+            // 変換対象行より前後の原文が一致する場合だけ、後続行の位置を補正する。
+            offset = source.Length - formattedText.Length;
+            if (lines.End + offset < lines.Start ||
+                !source.AsSpan(0, lines.Start).SequenceEqual(formattedText.AsSpan(0, lines.Start)) ||
+                !source.AsSpan(lines.End + offset).SequenceEqual(formattedText.AsSpan(lines.End))) yield break;
+
+            changedLines = lines;
+        }
+
+        foreach (var span in _markdownSpans)
+        {
+            if ((span.Style & (MarkdownStyle.Bullet | MarkdownStyle.Checkbox | MarkdownStyle.Rule)) == 0) continue;
+            if (changedLines is not { } changed || span.Start < changed.Start)
+                yield return span;
+            else if (span.Start > changed.End)
+                yield return span with { Start = span.Start + offset };
+        }
+    }
+
     private void DrawMarkdownMarkers(Region updateRegion)
     {
-        if (!_markdown || _formatting || _imeComposing || _formattedText != Text || _markdownSpans.Count == 0) return;
+        if (!_markdown || _formatting || _markdownSpans.Count == 0) return;
+        string source = Text;
         using var g = Graphics.FromHwnd(Handle);
         g.SetClip(updateRegion, System.Drawing.Drawing2D.CombineMode.Intersect);
         g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.AntiAlias;
         using var pen = new Pen(Color.FromArgb((ForeColor.R + BackColor.R) / 2, (ForeColor.G + BackColor.G) / 2, (ForeColor.B + BackColor.B) / 2), Math.Max(1f, Font.Height / 14f));
         using var brush = new SolidBrush(pen.Color);
-        foreach (var span in _markdownSpans)
+        foreach (var span in GetMarkdownMarkers(source))
         {
-            if ((span.Style & (MarkdownStyle.Bullet | MarkdownStyle.Checkbox | MarkdownStyle.Rule)) == 0) continue;
             Point p = GetPositionFromCharIndex(span.Start);
             if (p.Y < -Font.Height || p.Y >= ClientSize.Height) continue;
             int lineHeight = GetVisualLineHeight(span.Start);
@@ -1191,7 +1225,7 @@ internal sealed class MemoTextBox : RichTextBox
             }
             else
             {
-                var rect = CheckboxBoundsForSpan(Text, span);
+                var rect = CheckboxBoundsForSpan(source, span);
                 float size = rect.Width;
                 g.DrawRectangle(pen, rect.X, rect.Y, rect.Width, rect.Height);
                 if ((span.Style & MarkdownStyle.Checked) != 0)
@@ -1314,13 +1348,17 @@ internal sealed class MemoTextBox : RichTextBox
         if (m.Msg == 0x010D) // WM_IME_STARTCOMPOSITION
         {
             _imeComposing = true;
-            Invalidate();
+            string source = Text;
+            // 改行まで選択して置換すると、直後の行も編集対象になる。
+            _compositionLines = source == _formattedText ? ActiveLines(source, SelectionStart, SelectionLength + 1) : null;
         }
         if (m.Msg == 0x010E) // WM_IME_ENDCOMPOSITION
         {
             base.WndProc(ref m);
             _imeComposing = false;
-            QueueMarkdown();
+            _compositionLines = null;
+            if (_markdown) QueueMarkdown();
+            else if (_formatDeferred) RefreshMarkdown();
             return;
         }
         if (m.Msg == WM_MOUSEWHEEL)

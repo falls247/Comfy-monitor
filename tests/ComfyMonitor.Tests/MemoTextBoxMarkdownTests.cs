@@ -75,6 +75,45 @@ public class MemoTextBoxMarkdownTests
     }
 
     [Fact]
+    public void ImeComposition_KeepsMarkersAndUpdatesTheirPositions()
+    {
+        OnSta(() =>
+        {
+            const string source = "- item\ntext\n---\n- [x] done";
+            using var form = new Form { Size = new Size(300, 150) };
+            using var box = new MemoTextBox { Dock = DockStyle.Fill, Text = source };
+            form.Controls.Add(box);
+            form.Show();
+            box.Select(source.IndexOf('\n') + 1, 0);
+            box.SetMarkdown(true);
+            Application.DoEvents();
+            MarkdownSpan[] original = box.GetMarkdownMarkers(box.Text).ToArray();
+            Assert.Equal(3, original.Length);
+
+            SendMessage(box.Handle, 0x010D, IntPtr.Zero, IntPtr.Zero); // WM_IME_STARTCOMPOSITION
+            Assert.True(box.IsImeComposing);
+            Assert.Equal(original, box.GetMarkdownMarkers(box.Text).ToArray());
+
+            // RichEdit が未確定の入力を本文に反映したときと同じ位置変化を起こす。
+            box.SelectedText = "日本語";
+            string composed = box.Text;
+            MarkdownSpan[] shifted = [original[0], original[1] with { Start = original[1].Start + 3 },
+                original[2] with { Start = original[2].Start + 3 }];
+            Assert.Equal(shifted, box.GetMarkdownMarkers(composed).ToArray());
+            Assert.Empty(box.GetMarkdownMarkers("x" + composed));
+
+            box.Select(0, 0);
+            box.RefreshMarkdownStyle();
+            Assert.Equal(shifted, box.GetMarkdownMarkers(composed).ToArray());
+
+            SendMessage(box.Handle, 0x010E, IntPtr.Zero, IntPtr.Zero); // WM_IME_ENDCOMPOSITION
+            Application.DoEvents();
+            Assert.False(box.IsImeComposing);
+            Assert.Equal(shifted[1..], box.GetMarkdownMarkers(box.Text).ToArray());
+        });
+    }
+
+    [Fact]
     public void CheckboxBounds_CentersVerticallyInLineHeightAndFitsBeforeBody()
     {
         var rect = MemoTextBox.CheckboxBounds(new Point(4, 36), fontHeight: 27, lineHeight: 36, bodyX: 26);

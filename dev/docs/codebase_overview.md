@@ -127,7 +127,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | メモ欄のボタンや履歴を変える | `MemoForm`（ボタン・キー操作）→ `MemoHistory`（履歴の件数・まとめ方）/ `MemoLayout` | `MemoHistoryTests` / `MemoLayoutTests` を直す。履歴はメモリにしか無い（再起動で消える） |
 | メモのタブバーを変える | `MemoTabBar`（描画・インライン名前変更・ドラッグ）→ `MemoTabBarLayout`（表示範囲・ヒット判定）→ `MemoForm` | 標準スクロールバーを出さず、3 テーマ・倍率・DPI に合わせる。IME 変換中の Enter は名前の確定に使わない。`MemoTabBarTests` / `MemoFormInteractionTests` を確認する |
 | タブの削除・復元やダイアログを変える | `MemoForm.DeleteTab` / `RestoreClosedTab` / `ShowCompanionDialog` → `OverlayForm.CompanionUiOpen` | 内容ありの削除は設定に関係なく確認。閉じたタブの履歴は終了時に消える。前面維持の競合とメニュー操作は `MemoFormInteractionTests` で確認する |
-| Markdown 表示を変える | `MemoMarkdown.Parse` → `MemoTextBox.RefreshMarkdownStyle` → `MemoForm.SetMarkdown` / `MemoTabs` | 原文の文字位置を使う。選択行は原文を表示し、コピー・カットは隠れた記号を含む原文を使う。IME の変換中は書式を更新しない。`MemoMarkdownTests` を直す |
+| Markdown 表示を変える | `MemoMarkdown.Parse` → `MemoTextBox.RefreshMarkdownStyle` → `MemoForm.SetMarkdown` / `MemoTabs` | 原文の文字位置を使う。選択行は原文を表示し、コピー・カットは隠れた記号を含む原文を使う。IME の変換中は書式の再適用を保留し、変換対象行の前後が一致する間は既存マーカーを現在の文字位置に描く。`MemoMarkdownTests` / `MemoTextBoxMarkdownTests` を確認する |
 | Markdown の行頭記号を変える | `MemoMarkdown.Parse` → `MemoTextBox.DrawMarkdownMarkers` / `CheckboxBounds` → `MemoForm` の `CheckboxClicked` | 非選択行の記号は背景色で幅を保ち、水平線・丸印・チェックを描く。チェックのクリックは `TryToggleCheckbox` と `ApplyEdit` で原文を変更し、履歴と自動保存に通す。選択行は原文を表示する |
 | MD ボタンの表示を変える | `MemoForm.PublishButtons` → `OverlayForm.DrawMemoButtons` / `MarkdownLabelFontSize` / `MarkdownActiveColor` | 配列は右端から並ぶため MD はカットの後。文字は矩形に収まるサイズで折り返さず描く。ON はテーマ別の明るい背景で示し、クリックは `ToggleMarkdown` と設定保存に通す |
 | リストの Enter 操作を変える | `MemoForm.OnBoxKeyDown` → `MemoMarkdown.TryContinueList` → `ApplyEdit` | IME 変換中と範囲選択中は通常の入力に任せる。空の項目では記号を消して終了し、編集履歴と自動保存を通す |
@@ -173,7 +173,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `ClickCounterTests` | 続けた押下を 1〜3 回と数え、4 回目は新しい 1 回目。間が空く・位置がずれると数え直す。ダブルクリックを確定した後の押下は 3 回目にしない |
 | `MemoHistoryTests` | 1 秒以内に続けた入力は 1 件にまとめる。カット・全消去は入力とまとめない。20 件を超えたら古いものから捨てる。やり直しは元に戻した順の逆にたどり、また元に戻せる。元に戻した後に入力やボタンの操作をしたら、やり直しは捨てる |
 | `MemoTextBoxTests` | 切り取り・貼り付け・削除は入力とまとめない印（`InEditCommand`）が立つ。RichTextBox 自身の元に戻すは使わず `UndoRequested` に回す |
-| `MemoTextBoxMarkdownTests` | 実 RichTextBox で非表示の太字記号をまたぐドラッグと、編集直後の古いマーカー位置の破棄を確かめる |
+| `MemoTextBoxMarkdownTests` | 実 RichTextBox で非表示の太字記号をまたぐドラッグ、編集直後の古いマーカー位置の破棄、IME 変換中のマーカーの維持と終了後の書式更新を確かめる |
 | `MemoLayoutTests` | 高さは倍率 1 の値で持ち、拡大率を掛けて出す。画面の下半分なら上、上半分なら下に、オーバーレイと同じ幅で置く。入らなければ広いほうに縮める。ドラッグはオーバーレイから遠い縁。コピー・カットは選択範囲、無ければ全文。ボタンは行の右端から左へ並べる。行の文字がボタンにかかるときだけボタン用の行を足す。全消去の確認は既定で出す。つまみは見えている行の割合で、全部見えていれば出さない |
 | 時刻（`SystemMonitorTests` の `Clock_MapsToShowClockAndFormatsPerTheme`、`DisplayModeTests` の `MainRows_CompactCanIncludeClock`） | `ShowClock` と時刻の行の対応。`ClockLarge`・`ClockInCompact` は既定でオフ。テーマごとの書式（標準 `2026/01/02 03:04:05`、SF `2026-01-02T03:04:05`、サイバーパンク `2026.01.02 // 03:04:05`）がロケールに左右されず 30 文字に収まる。最小表示に時刻を足せる |
 | `OverlayWidthTests` | 幅のキーが無ければ既定（0）、12〜80 に補正。ドラッグは 1 文字単位（四捨五入）で範囲に止まり、文字の幅が測れないときは動かさない。右端の枠は掴める幅の中だけ |
