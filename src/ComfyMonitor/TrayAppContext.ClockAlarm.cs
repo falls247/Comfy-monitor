@@ -8,7 +8,6 @@ internal sealed partial class TrayAppContext
     {
         _clockAlarmTick.Tick += (_, _) => CheckClockAlarm();
         _overlay.ClockAlarmRequested += (_, _) => OpenClockAlarm();
-        _overlay.AlertDismissed += (_, _) => ClearTimerSound();
         _clockAlarmTick.Start();
     }
 

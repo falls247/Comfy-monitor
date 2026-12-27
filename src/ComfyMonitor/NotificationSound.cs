@@ -1,4 +1,3 @@
-using System.Media;
 using System.Reflection;
 using System.Runtime.InteropServices;
 
@@ -6,7 +5,7 @@ namespace ComfyMonitor;
 
 /// <summary>
 /// 通知音の設定値の解釈（UI・I/O 非依存）。settings.json の Sound* には次のどれかを書く。
-/// ・""（空）：Windows 既定。バルーンを普通に出し、Windows が鳴らす音に任せる
+/// ・""（空）：Windows のサウンド設定に従ってシステム通知音を鳴らす
 /// ・"none"：鳴らさない
 /// ・ファイル名（例 "chimes.wav"）：%WINDIR%\Media の wav。絶対パスなら任意の wav
 /// ファイルが見つからなければ Windows 既定に戻す（無音で通知を見逃さないように）。
@@ -26,8 +25,8 @@ internal static class NotificationSound
 
     public static string MediaDirectory => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "Media");
 
-    /// <param name="Silent">バルーンを音なし（NIIF_NOSOUND）で出すか。</param>
-    /// <param name="File">自分で鳴らす wav。null なら鳴らさない。</param>
+    /// <param name="Silent">通知音を鳴らさないか。</param>
+    /// <param name="File">指定された wav。null かつ Silent が false なら Windows 既定音。</param>
     internal readonly record struct Choice(bool Silent, string? File);
 
     public static Choice Resolve(string? setting, string mediaDir, Func<string, bool> exists)
@@ -44,7 +43,7 @@ internal static class NotificationSound
         }
 
         string path = Path.IsPathRooted(s) ? s : Path.Combine(mediaDir, s);
-        return exists(path) ? new Choice(true, path) : new Choice(false, null);
+        return exists(path) ? new Choice(false, path) : new Choice(false, null);
     }
 
     /// <summary>メニューに出す名前。例：Windows 既定、なし、chimes</summary>
@@ -56,47 +55,41 @@ internal static class NotificationSound
             : Path.GetFileNameWithoutExtension(s);
     }
 
-    // 再生中に GC で回収されないよう、最後に鳴らしたものを持っておく
-    private static SoundPlayer? _player;
-
     public static bool ShouldLoopTimer(bool enabled, bool visualAlerts, bool alarmActive, string? sound) =>
         enabled && visualAlerts && alarmActive && !string.Equals(sound?.Trim(), None, StringComparison.OrdinalIgnoreCase);
 
-    public static void PlayTimerRepeat(string? setting)
+    public static void Play(Choice choice)
     {
-        try
+        if (choice.File is string file)
         {
-            var choice = Resolve(setting, MediaDirectory, File.Exists);
-            if (choice.File is string file) Play(file);
-            else if (!choice.Silent) SystemSounds.Asterisk.Play();
+            Play(file);
         }
-        catch (Exception ex)
+        else if (!choice.Silent)
         {
-            AppLog.Write($"sound error: {ex.Message}");
+            // Windows のサウンド設定で通知音が未設定なら無音にする。
+            PlaySoundW("SystemNotification", IntPtr.Zero, SND_ASYNC | SND_NODEFAULT | SND_ALIAS | SND_SYSTEM);
         }
     }
 
-    public static void Stop()
-    {
-        _player?.Stop();
-        _player?.Dispose();
-        _player = null;
-    }
+    public static void Stop() => PlaySoundW(null, IntPtr.Zero, 0);
 
     public static void Play(string file)
     {
-        try
+        if (!PlaySoundW(file, IntPtr.Zero, SND_ASYNC | SND_NODEFAULT | SND_FILENAME))
         {
-            _player?.Stop();
-            _player?.Dispose();
-            _player = new SoundPlayer(file);
-            _player.Play(); // 非同期で鳴らす
-        }
-        catch (Exception ex)
-        {
-            AppLog.Write($"sound error: {file}: {ex.Message}");
+            AppLog.Write($"sound error: {file}");
         }
     }
+
+    private const uint SND_ASYNC = 0x0001;
+    private const uint SND_NODEFAULT = 0x0002;
+    private const uint SND_ALIAS = 0x00010000;
+    private const uint SND_FILENAME = 0x00020000;
+    private const uint SND_SYSTEM = 0x00200000;
+
+    [DllImport("winmm.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool PlaySoundW(string? sound, IntPtr module, uint flags);
 }
 
 /// <summary>
@@ -112,16 +105,13 @@ internal static class BalloonNotifier
     public static void Show(NotifyIcon icon, int timeoutMs, string title, string text, ToolTipIcon tipIcon, string? soundSetting)
     {
         var choice = NotificationSound.Resolve(soundSetting, NotificationSound.MediaDirectory, File.Exists);
-        if (!choice.Silent || !TryShowSilent(icon, timeoutMs, title, text, tipIcon))
+        if (!TryShowSilent(icon, timeoutMs, title, text, tipIcon))
         {
             icon.ShowBalloonTip(timeoutMs, title, text, tipIcon);
             return;
         }
 
-        if (choice.File is string file)
-        {
-            NotificationSound.Play(file);
-        }
+        NotificationSound.Play(choice);
     }
 
     private static bool TryShowSilent(NotifyIcon icon, int timeoutMs, string title, string text, ToolTipIcon tipIcon)

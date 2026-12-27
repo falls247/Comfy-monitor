@@ -103,7 +103,8 @@ internal sealed partial class TrayAppContext : ApplicationContext
 
         _countdown = new CountdownTimer(TimeSpan.FromSeconds(settings.TimerSeconds));
         _countdownTick.Tick += (_, _) => TickCountdown();
-        _timerSoundTick.Tick += (_, _) => NotificationSound.PlayTimerRepeat(_settings.SoundTimerDone);
+        _timerSoundTick.Tick += (_, _) => NotificationSound.Play(
+            NotificationSound.Resolve(_settings.SoundTimerDone, NotificationSound.MediaDirectory, File.Exists));
         _showTimerItem = new ToolStripMenuItem("タイマーを表示", null, (_, _) => ToggleTimer());
         _timerLargeItem = new ToolStripMenuItem("　タイマーを大きく表示（2 倍の文字）", null, (_, _) => ToggleTimerLarge());
         rowsMenu.DropDownItems.Insert(rowsMenu.DropDownItems.IndexOf(clockLargeItem) + 1, _showTimerItem);
@@ -232,12 +233,17 @@ internal sealed partial class TrayAppContext : ApplicationContext
         {
             if (e.Button == MouseButtons.Left)
             {
+                DismissNotificationSound();
                 ToggleOverlay();
             }
         };
         SetTrayIcon(null);
 
         _overlay = new OverlayForm(settings, menu);
+        _overlay.MouseDown += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left) DismissNotificationSound();
+        };
         _overlay.LocationCommitted += (_, p) =>
         {
             _settings.OverlayX = p.X;
@@ -1165,7 +1171,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _timer.Stop();
         DisposeClockAlarm();
         _countdownTick.Dispose();
-        ClearTimerSound();
+        DismissNotificationSound();
         _timerSoundTick.Dispose();
         _desktopShortcut.Dispose();
         _settingsWatcher.Dispose();
