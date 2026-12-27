@@ -17,12 +17,26 @@ internal sealed partial class TrayAppContext
     // スリープ中の時間も進む時計（GetTickCount64）
     private static long TimerNow => Environment.TickCount64;
 
+    private bool ShouldLoopTimerSound => NotificationSound.ShouldLoopTimer(_settings.LoopTimerSound, _settings.VisualAlerts,
+            _timerAlarmActive, _settings.SoundTimerDone);
+
     private void UpdateTimerSound()
     {
-        bool loop = NotificationSound.ShouldLoopTimer(_settings.LoopTimerSound, _settings.VisualAlerts,
-            _timerAlarmActive, _settings.SoundTimerDone);
-        if (!loop && _timerSoundTick.Enabled) NotificationSound.Stop();
+        bool loop = ShouldLoopTimerSound;
+        if (!loop && _timerSoundTick.Enabled) NotificationSound.StopTimerLoop();
         _timerSoundTick.Enabled = loop;
+    }
+
+    private void RepeatTimerSound()
+    {
+        if (!_overlay.TimerFlashActive)
+        {
+            ClearTimerSound();
+            return;
+        }
+
+        NotificationSound.Play(NotificationSound.Resolve(_settings.SoundTimerDone, NotificationSound.MediaDirectory, File.Exists),
+            timerLoop: true);
     }
 
     private void ClearTimerSound()
@@ -149,7 +163,7 @@ internal sealed partial class TrayAppContext
         _overlay.AlertTimerCompleted();
         _timerAlarmActive = _settings.VisualAlerts;
         BalloonNotifier.Show(_tray, 5000, "タイマー完了", $"{Format.TimerTime(_countdown.SetTime)} が経過した",
-            ToolTipIcon.Info, _settings.SoundTimerDone);
+            ToolTipIcon.Info, _settings.SoundTimerDone, timerLoop: ShouldLoopTimerSound);
         UpdateTimerSound();
     }
 
@@ -195,7 +209,7 @@ internal sealed partial class TrayAppContext
             {
                 set(!get());
                 _settings.Save();
-                _overlay.SetVisualAlerts(_settings.VisualAlerts);
+                _overlay.SetVisualAlerts(_settings.VisualAlerts, _settings.VisualAlertDurationSec);
                 if (!_settings.VisualAlerts) _timerAlarmActive = false;
                 UpdateTimerSound();
             });
@@ -205,6 +219,7 @@ internal sealed partial class TrayAppContext
         }
 
         Add("視覚通知を使う（パルス・フラッシュ）", () => _settings.VisualAlerts, v => _settings.VisualAlerts = v);
+        parent.DropDownItems.Add(BuildVisualAlertDurationMenu());
         Add("タイマー完了音を停止まで繰り返す", () => _settings.LoopTimerSound, v => _settings.LoopTimerSound = v);
         parent.DropDownItems.Add(new ToolStripSeparator());
         Add("キュー完了でパルス", () => _settings.PulseOnQueueDone, v => _settings.PulseOnQueueDone = v);
@@ -215,6 +230,31 @@ internal sealed partial class TrayAppContext
             if (e.CloseReason == ToolStripDropDownCloseReason.ItemClicked) e.Cancel = true;
         };
         return parent;
+    }
+
+    private ToolStripMenuItem BuildVisualAlertDurationMenu()
+    {
+        var menu = new ToolStripMenuItem("継続時間");
+        foreach (int seconds in VisualAlert.DurationChoicesSec)
+        {
+            var item = new ToolStripMenuItem(seconds == 0 ? "永続" : $"{seconds} 秒") { Tag = seconds };
+            item.Click += (_, _) =>
+            {
+                _settings.VisualAlertDurationSec = seconds;
+                _settings.Save();
+                _overlay.SetVisualAlerts(_settings.VisualAlerts, seconds);
+            };
+            menu.DropDownItems.Add(item);
+        }
+
+        menu.DropDownOpening += (_, _) =>
+        {
+            foreach (var item in menu.DropDownItems.OfType<ToolStripMenuItem>())
+            {
+                item.Checked = (int)item.Tag! == _settings.VisualAlertDurationSec;
+            }
+        };
+        return menu;
     }
 
     /// <summary>settings.json を外部で編集したときの、タイマーと視覚通知の反映。</summary>
@@ -235,7 +275,7 @@ internal sealed partial class TrayAppContext
             }
         }
 
-        _overlay.SetVisualAlerts(_settings.VisualAlerts);
+        _overlay.SetVisualAlerts(_settings.VisualAlerts, _settings.VisualAlertDurationSec);
         if (!_settings.VisualAlerts) _timerAlarmActive = false;
         UpdateTimerSound();
         _overlay.SetTimerShown(_settings.ShowTimer);

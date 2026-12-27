@@ -24,7 +24,9 @@ internal sealed partial class OverlayForm
     private readonly System.Windows.Forms.Timer _pressTimer = new() { Interval = 30 };
 
     private readonly VisualAlert _alert = new();
-    private readonly System.Windows.Forms.Timer _alertTimer = new() { Interval = 30 }; // 約 30fps（波形が崩れない範囲で描画を減らす）
+    private const int AlertFrameMs = 30;
+    private readonly System.Windows.Forms.Timer _alertTimer = new() { Interval = AlertFrameMs };
+    public event EventHandler? TimerFlashExpired;
 
     /// <summary>タイマーのボタンが押された（長押しの繰り返しも含む）。</summary>
     public event EventHandler<TimerButtonEventArgs>? TimerButtonPressed;
@@ -38,12 +40,9 @@ internal sealed partial class OverlayForm
         _timerShown = settings.ShowTimer;
         _timerLarge = settings.TimerLarge;
         _alert.Enabled = settings.VisualAlerts;
+        _alert.SetDuration(settings.VisualAlertDurationSec, Now);
         _pressTimer.Tick += (_, _) => TrackTimerPress();
-        _alertTimer.Tick += (_, _) =>
-        {
-            Render();
-            UpdateAlertTimer();
-        };
+        _alertTimer.Tick += (_, _) => RefreshAlert(animate: true);
     }
 
     private void DisposeTimerResources()
@@ -336,11 +335,14 @@ internal sealed partial class OverlayForm
 
     // ---- 視覚通知 ----
 
-    public void SetVisualAlerts(bool enabled)
+    public void SetVisualAlerts(bool enabled, int durationSec)
     {
+        if (_alert.SetDuration(durationSec, Now)) TimerFlashExpired?.Invoke(this, EventArgs.Empty);
         _alert.Enabled = enabled;
         RefreshAlert();
     }
+
+    public bool TimerFlashActive => _alert.TimerFlashActive(Now);
 
     public void AlertTimerCompleted()
     {
@@ -351,8 +353,15 @@ internal sealed partial class OverlayForm
     /// <summary>ComfyUI などの通知のパルス。</summary>
     public void AlertExternal()
     {
-        _alert.External(Now);
+        long now = Now;
+        ExpireAlerts(now);
+        _alert.External(now);
         RefreshAlert();
+    }
+
+    public void ClearExternalAlert()
+    {
+        if (_alert.ClearExternal()) RefreshAlert();
     }
 
     public void SetCountdownWarning(bool active)
@@ -369,6 +378,7 @@ internal sealed partial class OverlayForm
 
     private bool DismissAlert()
     {
+        RefreshAlert();
         var kind = _alert.Kind;
         if (!_alert.Dismiss()) return false;
         AppLog.Write($"alert: クリックで解除（{kind}）");
@@ -378,25 +388,30 @@ internal sealed partial class OverlayForm
 
     private AlertKind _loggedAlert;
 
-    private void RefreshAlert()
+    private void ExpireAlerts(long now)
     {
-        if (_alert.Kind != _loggedAlert)
+        if (_alert.Expire(now)) TimerFlashExpired?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void RefreshAlert(bool animate = false)
+    {
+        if (IsDisposed) return;
+        long now = Now;
+        ExpireAlerts(now);
+        bool changed = _alert.Kind != _loggedAlert;
+        if (changed)
         {
             _loggedAlert = _alert.Kind;
             AppLog.Write($"alert: {_loggedAlert}");
-            Render();
         }
 
-        UpdateAlertTimer();
-    }
+        if (Visible && (changed || animate)) Render();
 
-    // 明滅しているときだけ描き直し続ける。非表示の間は描かない（状態は残るので、表示すれば続きが出る）
-    private void UpdateAlertTimer()
-    {
-        bool wanted = Visible && !IsDisposed && _alert.Kind != AlertKind.None;
-        if (wanted == _alertTimer.Enabled) return;
-        _alertTimer.Enabled = wanted;
-        if (!wanted) Render(); // 通常の表示に戻す
+        // 表示中はフレームごと、非表示中は次の期限だけで起こす。
+        long? waitMs = _alert.NextExpiryMs - now;
+        if (Visible && _alert.Kind != AlertKind.None) waitMs = Math.Min(waitMs ?? AlertFrameMs, AlertFrameMs);
+        if (waitMs is long wait) _alertTimer.Interval = (int)Math.Max(wait, 1);
+        _alertTimer.Enabled = waitMs is not null;
     }
 
     /// <summary>明るさに応じた色を、背景とバーの上に重ねる。文字とボタンはこの後に描くので、隠れない。</summary>

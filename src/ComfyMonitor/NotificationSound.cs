@@ -58,24 +58,43 @@ internal static class NotificationSound
     public static bool ShouldLoopTimer(bool enabled, bool visualAlerts, bool alarmActive, string? sound) =>
         enabled && visualAlerts && alarmActive && !string.Equals(sound?.Trim(), None, StringComparison.OrdinalIgnoreCase);
 
-    public static void Play(Choice choice)
+    // PlaySoundW が共有する再生枠。期限切れではタイマーの繰り返し音だけを止める。
+    private static bool _timerLoopPlaying;
+
+    public static void Play(Choice choice, bool timerLoop = false)
     {
         if (choice.File is string file)
         {
-            Play(file);
+            Play(file, timerLoop);
         }
         else if (!choice.Silent)
         {
             // Windows のサウンド設定で通知音が未設定なら無音にする。
-            PlaySoundW("SystemNotification", IntPtr.Zero, SND_ASYNC | SND_NODEFAULT | SND_ALIAS | SND_SYSTEM);
+            if (PlaySoundW("SystemNotification", IntPtr.Zero, SND_ASYNC | SND_NODEFAULT | SND_ALIAS | SND_SYSTEM))
+            {
+                _timerLoopPlaying = timerLoop;
+            }
         }
     }
 
-    public static void Stop() => PlaySoundW(null, IntPtr.Zero, 0);
-
-    public static void Play(string file)
+    public static void Stop()
     {
-        if (!PlaySoundW(file, IntPtr.Zero, SND_ASYNC | SND_NODEFAULT | SND_FILENAME))
+        PlaySoundW(null, IntPtr.Zero, 0);
+        _timerLoopPlaying = false;
+    }
+
+    public static void StopTimerLoop()
+    {
+        if (_timerLoopPlaying) Stop();
+    }
+
+    public static void Play(string file, bool timerLoop = false)
+    {
+        if (PlaySoundW(file, IntPtr.Zero, SND_ASYNC | SND_NODEFAULT | SND_FILENAME))
+        {
+            _timerLoopPlaying = timerLoop;
+        }
+        else
         {
             AppLog.Write($"sound error: {file}");
         }
@@ -102,7 +121,8 @@ internal static class BalloonNotifier
 {
     private static bool _reflectionFailedLogged;
 
-    public static void Show(NotifyIcon icon, int timeoutMs, string title, string text, ToolTipIcon tipIcon, string? soundSetting)
+    public static void Show(NotifyIcon icon, int timeoutMs, string title, string text, ToolTipIcon tipIcon,
+        string? soundSetting, bool timerLoop = false)
     {
         var choice = NotificationSound.Resolve(soundSetting, NotificationSound.MediaDirectory, File.Exists);
         if (!TryShowSilent(icon, timeoutMs, title, text, tipIcon))
@@ -111,7 +131,7 @@ internal static class BalloonNotifier
             return;
         }
 
-        NotificationSound.Play(choice);
+        NotificationSound.Play(choice, timerLoop);
     }
 
     private static bool TryShowSilent(NotifyIcon icon, int timeoutMs, string title, string text, ToolTipIcon tipIcon)

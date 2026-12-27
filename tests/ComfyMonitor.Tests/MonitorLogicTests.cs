@@ -1717,4 +1717,84 @@ public class VisualAlertTests
         a.SetCountdownWarning(false, 3);
         Assert.Equal(AlertKind.None, a.Kind);
     }
+
+    [Fact]
+    public void FiniteAlerts_ExpireIndependentlyAndOnlyAtTheirDeadline()
+    {
+        var a = new VisualAlert();
+        a.SetDuration(3, 1000);
+        a.TimerCompleted(1000);
+        a.External(2000);
+        Assert.Equal(4000L, a.NextExpiryMs);
+        Assert.False(a.Expire(3999));
+        Assert.True(a.TimerFlashActive(3999));
+        Assert.False(a.TimerFlashActive(4000));
+        Assert.True(a.Expire(4000));
+        Assert.Equal(AlertKind.Pulse, a.Kind);
+        Assert.Equal(5000L, a.NextExpiryMs);
+        Assert.False(a.Expire(5000));
+        Assert.Equal(AlertKind.None, a.Kind);
+        Assert.Null(a.NextExpiryMs);
+    }
+
+    [Fact]
+    public void ClearExternal_PreservesFlashAndCountdownWarning()
+    {
+        var a = new VisualAlert();
+        a.External(100);
+        a.TimerCompleted(200);
+        a.SetCountdownWarning(true, 250);
+        Assert.True(a.ClearExternal());
+        Assert.False(a.ClearExternal());
+        Assert.Equal(AlertKind.Flash, a.Kind);
+        Assert.False(a.Expire(50000)); // 既定は永続
+        a.ClearTimer();
+        Assert.Equal(AlertKind.None, a.Kind);
+
+        a.SetCountdownWarning(true, 50000);
+        a.External(50100);
+        Assert.True(a.ClearExternal());
+        Assert.Equal(AlertKind.Pulse, a.Kind);
+        a.SetCountdownWarning(false, 50200);
+        Assert.Equal(AlertKind.None, a.Kind);
+    }
+
+    [Fact]
+    public void NewExternalNotification_RestartsDeadlineWithoutRestartingWave()
+    {
+        var a = new VisualAlert();
+        a.SetDuration(1, 0);
+        a.External(0);
+        a.External(300);
+        Assert.Equal(1300L, a.NextExpiryMs);
+        Assert.Equal(AlertWave.Level(AlertKind.Pulse, 390), a.Level(390));
+        Assert.False(a.Expire(1000));
+        Assert.Equal(AlertKind.Pulse, a.Kind);
+    }
+
+    [Fact]
+    public void ChangedDuration_UsesOriginalStartAndDoesNotRestoreExpiredAlerts()
+    {
+        var a = new VisualAlert();
+        a.TimerCompleted(0);
+        a.External(2000);
+        Assert.True(a.SetDuration(3, 3500));
+        Assert.Equal(AlertKind.Pulse, a.Kind);
+        Assert.Equal(5000L, a.NextExpiryMs);
+        Assert.False(a.SetDuration(0, 5000)); // 古い期限を先に適用する
+        Assert.Equal(AlertKind.None, a.Kind);
+    }
+
+    [Fact]
+    public void DurationSetting_RoundTripsSupportedChoicesAndNormalizesOlderSettings()
+    {
+        Assert.Equal(0, AppSettings.Parse("{}")!.VisualAlertDurationSec);
+        Assert.Equal(0, AppSettings.Parse("""{"VisualAlertDurationSec":2}""")!.VisualAlertDurationSec);
+        foreach (int seconds in new[] { 0, 1, 3, 5, 10, 30 })
+        {
+            var settings = new AppSettings { VisualAlertDurationSec = seconds };
+            string json = System.Text.Json.JsonSerializer.Serialize(settings);
+            Assert.Equal(seconds, AppSettings.Parse(json)!.VisualAlertDurationSec);
+        }
+    }
 }
