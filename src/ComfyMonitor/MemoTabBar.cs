@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 
 namespace ComfyMonitor;
 
@@ -53,7 +54,8 @@ internal sealed class MemoTabBar : Control
     }
 
     private float Factor => (float)(_scale * _dpi / 96.0);
-    private Font CreateTabFont() => new(MemoForm.TextFontFamily, (float)(MemoForm.BaseFontSize * _scale), FontStyle.Regular, GraphicsUnit.Point);
+    // 計測と描画で同じピクセルサイズを使い、描画先の Graphics の DPI に依存しない。
+    private Font CreateTabFont() => new(MemoForm.TextFontFamily, MemoForm.BaseFontSize * Factor * (96f / 72f), FontStyle.Regular, GraphicsUnit.Pixel);
 
     internal void BeginRename(int index)
     {
@@ -122,6 +124,7 @@ internal sealed class MemoTabBar : Control
         base.OnPaint(e);
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         g.Clear(BackColor);
         var layout = LayoutFor(g);
         using var font = CreateTabFont();
