@@ -22,7 +22,8 @@ internal sealed record MemoButton(string Glyph, string Tip, bool Enabled, Action
 internal sealed class MemoForm : Form
 {
     public const int MinHeight = 60; // 倍率 1 のときの高さの下限（MemoHeight も倍率 1 の値で持つ）
-    private const float BaseFontSize = 10f; // 倍率 1 のときの文字の大きさ（オーバーレイの行と同じ 10pt）
+    internal const float BaseFontSize = 10f; // 倍率 1 のときの本文・タブの文字サイズ
+    internal const string TextFontFamily = "Yu Gothic UI";
     public const double MinOpacity = 0.5;
     private const int GripSize = 6;
     private const int ScrollBarWidth = 4;
@@ -50,7 +51,7 @@ internal sealed class MemoForm : Form
     private readonly Panel _grip;
     private readonly Panel _body;
     private readonly MemoScrollBar _scroll;
-    private Font _textFont = new("Yu Gothic UI", BaseFontSize);
+    private Font _textFont = new(TextFontFamily, BaseFontSize);
     private double _scale = 1.0; // オーバーレイの拡大率（Ctrl+ホイール）。文字・高さ・縁の太さに掛ける
     private readonly Action _cutAction;
     private readonly Action _copyAction;
@@ -268,7 +269,7 @@ internal sealed class MemoForm : Form
 
     private float BaseFontPt => (float)(BaseFontSize * _scale);
 
-    private Font MakeFont(double scale) => new("Yu Gothic UI", (float)(BaseFontSize * scale * Math.Max(96, DeviceDpi) / 96.0));
+    private Font MakeFont(double scale) => new(TextFontFamily, (float)(BaseFontSize * scale * Math.Max(96, DeviceDpi) / 96.0));
 
     protected override void OnDpiChanged(DpiChangedEventArgs e)
     {
@@ -580,6 +581,7 @@ internal sealed class MemoForm : Form
 
     private void RebuildTabs()
     {
+        _tabStrip.ForeColor = _box.ForeColor;
         _tabStrip.UpdateTabs(_tabs.Tabs.Select(t => t.Name).ToArray(), _tabs.Selected, _theme, _scale, DeviceDpi);
     }
 

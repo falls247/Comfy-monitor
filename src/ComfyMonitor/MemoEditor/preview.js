@@ -134,6 +134,10 @@ function buildDecorations(view) {
     decorations.push(Decoration.line({attributes: {class: className}}).range(from));
   const showSyntax = (from, to) => visibleSyntax(state, from, to);
   const text = (from, to) => state.sliceDoc(from, to);
+  const decorateTask = (from, end, lineEnd, checked, offset) => {
+    if (checked) mark(end, lineEnd, 'md-strike');
+    if (!showSyntax(from, end)) replace(from, end, new Marker('task', checked, offset));
+  };
   const processedTasks = new Set();
   const processedListMarks = new Set();
 
@@ -222,9 +226,7 @@ function buildDecorations(view) {
           const offset = marker.to + check[0].indexOf('[') + 1;
           const end = marker.to + check[0].length;
           processedTasks.add(offset);
-          if (!showSyntax(marker.from, end)) {
-            replace(marker.from, end, new Marker('task', /x/i.test(check[1]), offset));
-          }
+          decorateTask(marker.from, end, line.to, /x/i.test(check[1]), offset);
         } else if (!showSyntax(line.from, line.to)) {
           const prefix = text(marker.from, marker.to);
           replace(marker.from, marker.to, new Marker('list', /^\d/.test(prefix) ? prefix : '\u2022'));
@@ -243,10 +245,8 @@ function buildDecorations(view) {
 
           const marker = start + check[1].length;
           const end = start + check[0].length;
-          if (!processedTasks.has(marker + 1) && !showSyntax(marker, end) &&
-              node.resolve(marker, 1).name !== 'InlineCode') {
-            replace(marker, end, new Marker('task', /x/i.test(check[2]), marker + 1));
-          }
+          if (!processedTasks.has(marker + 1) && node.resolve(marker, 1).name !== 'InlineCode')
+            decorateTask(marker, end, line.to, /x/i.test(check[2]), marker + 1);
         }
         return;
       }
