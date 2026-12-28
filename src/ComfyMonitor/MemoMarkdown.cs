@@ -97,6 +97,7 @@ internal static class MemoMarkdown
             {
                 string line = text.Substring(start, contentEnd - start);
                 var block = Block.Match(line);
+                bool completedTask = false;
                 if (block.Success)
                 {
                     var prefix = block.Groups["prefix"];
@@ -114,11 +115,11 @@ internal static class MemoMarkdown
                     {
                         string marker = prefix.Value.TrimStart();
                         bool checkbox = Regex.IsMatch(marker, @"^(?:[-+*][ \t]+)?\[[ xX]?\]");
-                        bool completed = checkbox && Regex.IsMatch(marker, @"\[[xX]\]");
+                        completedTask = checkbox && Regex.IsMatch(marker, @"\[[xX]\]");
                         if (checkbox)
                         {
-                            result.Add(new(start, prefix.Length, MarkdownStyle.Checkbox | (completed ? MarkdownStyle.Checked : 0)));
-                            if (completed) result.Add(new(start + prefix.Length, line.Length - prefix.Length, MarkdownStyle.Checked | MarkdownStyle.Strike));
+                            result.Add(new(start, prefix.Length, MarkdownStyle.Checkbox | (completedTask ? MarkdownStyle.Checked : 0)));
+                            if (completedTask) result.Add(new(start + prefix.Length, line.Length - prefix.Length, MarkdownStyle.Checked | MarkdownStyle.Strike));
                         }
                         else if (marker.Length > 0 && "-+*".Contains(marker[0]))
                             result.Add(new(start, prefix.Length, MarkdownStyle.Bullet));
@@ -132,6 +133,7 @@ internal static class MemoMarkdown
                     if (block.Success && m.Index < block.Length) continue;
                     int marker = m.Groups["bold"].Success || m.Groups["strike"].Success ? 2 : 1;
                     var style = m.Groups["bold"].Success ? MarkdownStyle.Bold : m.Groups["strike"].Success ? MarkdownStyle.Strike : m.Groups["code"].Success ? MarkdownStyle.Code : MarkdownStyle.Italic;
+                    if (completedTask) style |= MarkdownStyle.Checked | MarkdownStyle.Strike;
                     result.Add(new(start + m.Index, marker, MarkdownStyle.Hidden));
                     result.Add(new(start + m.Index + marker, m.Length - marker * 2, style));
                     result.Add(new(start + m.Index + m.Length - marker, marker, MarkdownStyle.Hidden));

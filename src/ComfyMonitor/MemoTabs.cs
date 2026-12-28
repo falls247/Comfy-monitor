@@ -11,6 +11,9 @@ internal sealed class MemoTab
     [JsonIgnore] public MemoHistory History { get; } = new();
     [JsonIgnore] public MemoState State { get; set; }
     [JsonIgnore] public Point Scroll { get; set; }
+    [JsonIgnore] public double EditorScroll { get; set; }
+    [JsonIgnore] public int EditorAnchor { get; set; }
+    [JsonIgnore] public int EditorHead { get; set; }
 }
 
 internal sealed class MemoTabs

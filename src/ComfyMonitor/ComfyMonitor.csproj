@@ -10,7 +10,8 @@
     <AllowUnsafeBlocks>false</AllowUnsafeBlocks>
     <RuntimeIdentifier>win-x64</RuntimeIdentifier>
     <SelfContained>false</SelfContained>
-    <Version>1.18.0</Version>
+    <IncludeNativeLibrariesForSelfExtract Condition="'$(PublishSingleFile)' == 'true'">true</IncludeNativeLibrariesForSelfExtract>
+    <Version>1.19.0</Version>
     <!-- リリースのビルドは -p:ReleaseVersion=1.6.1 で版を固定する（build.bat release 1.6.1）。右クリックメニューに出す -->
     <Version Condition="'$(ReleaseVersion)' != ''">$(ReleaseVersion)</Version>
     <!-- 版の後ろにコミットのハッシュ（+abc...）を足さない。ローカルのビルドは SetVersionFromGit が git のタグから決める -->
@@ -37,6 +38,15 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="ComfyMonitor.Tests" />
+    <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4370.26" PrivateAssets="build;buildTransitive;contentfiles;analyzers" />
+    <EmbeddedResource Include="MemoEditor/editor.html" LogicalName="ComfyMonitor.MemoEditor.editor.html" />
   </ItemGroup>
+
+  <!-- SDK は WinForms と WPF の参照を両方追加する。WinForms で使わない WPF 参照は WindowsBase の競合を招く。 -->
+  <Target Name="RemoveWebView2WpfReference" BeforeTargets="ResolveAssemblyReferences">
+    <ItemGroup>
+      <Reference Remove="@(Reference->WithMetadataValue('Filename', 'Microsoft.Web.WebView2.Wpf'))" />
+    </ItemGroup>
+  </Target>
 
 </Project>

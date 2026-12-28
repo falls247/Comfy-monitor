@@ -1,4 +1,5 @@
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 
 namespace ComfyMonitor;
 
@@ -53,7 +54,8 @@ internal sealed class MemoTabBar : Control
     }
 
     private float Factor => (float)(_scale * _dpi / 96.0);
-    private Font CreateTabFont() => new("Yu Gothic UI", (float)(9 * _scale), FontStyle.Regular, GraphicsUnit.Point);
+    // 計測と描画で同じピクセルサイズを使い、描画先の Graphics の DPI に依存しない。
+    private Font CreateTabFont() => new(MemoForm.TextFontFamily, MemoForm.BaseFontSize * Factor * (96f / 72f), FontStyle.Regular, GraphicsUnit.Pixel);
 
     internal void BeginRename(int index)
     {
@@ -70,7 +72,7 @@ internal sealed class MemoTabBar : Control
         if (rect.Width <= 0 || rect.Height <= 0) { _editIndex = -1; return; }
         _editor = new MemoTabNameBox { Text = _names[index], MaxLength = 100, BorderStyle = BorderStyle.None,
             Font = CreateTabFont(), BackColor = _theme switch { OverlayTheme.SciFi => Color.FromArgb(12, 43, 57), OverlayTheme.Cyberpunk => Color.FromArgb(45, 12, 48), _ => Color.FromArgb(51, 51, 58) },
-            ForeColor = Color.White, Bounds = rect };
+            ForeColor = ForeColor, Bounds = rect };
         _editor.CommitRequested += () => FinishRename(true);
         _editor.CancelRequested += () => FinishRename(false);
         _editor.LostFocus += (_, _) => FinishRename(true);
@@ -122,6 +124,7 @@ internal sealed class MemoTabBar : Control
         base.OnPaint(e);
         var g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
+        g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
         g.Clear(BackColor);
         var layout = LayoutFor(g);
         using var font = CreateTabFont();
@@ -136,16 +139,28 @@ internal sealed class MemoTabBar : Control
             var rect = layout.Tabs[i];
             if (!rect.IntersectsWith(layout.View)) continue;
             bool selected = i == _selected;
+            float notch = selected && _theme is OverlayTheme.SciFi or OverlayTheme.Cyberpunk
+                ? Math.Max(0, Math.Min(4 * Factor, Math.Min(rect.Width, rect.Height) - 2))
+                : 0;
             using var fill = new SolidBrush(selected ? active : inactive);
-            g.FillRectangle(fill, rect.X, rect.Y + 1, Math.Max(0, rect.Width - 1), Math.Max(0, rect.Height - 1));
+            if (notch > 0)
+            {
+                g.FillPolygon(fill, new PointF[]
+                {
+                    new(rect.Left, rect.Top + 1 + notch), new(rect.Left + notch, rect.Top + 1),
+                    new(rect.Right - 1, rect.Top + 1), new(rect.Right - 1, rect.Bottom), new(rect.Left, rect.Bottom)
+                });
+            }
+            else
+                g.FillRectangle(fill, rect.X, rect.Y + 1, Math.Max(0, rect.Width - 1), Math.Max(0, rect.Height - 1));
             if (selected)
             {
                 using var pen = new Pen(accent, Math.Max(1, Factor));
                 g.DrawLine(pen, rect.Left + 2, rect.Bottom - 1, rect.Right - 2, rect.Bottom - 1);
-                if (_theme == OverlayTheme.Cyberpunk)
-                    g.DrawLine(pen, rect.Left + 1, rect.Top + 5 * Factor, rect.Left + 5 * Factor, rect.Top + 1);
+                if (notch > 0)
+                    g.DrawLine(pen, rect.Left, rect.Top + 1 + notch, rect.Left + notch, rect.Top + 1);
             }
-            using var text = new SolidBrush(selected ? Color.White : Color.FromArgb(165, 170, 180));
+            using var text = new SolidBrush(selected ? ForeColor : Color.FromArgb(165, 170, 180));
             int pad = Math.Max(3, (int)Math.Round(6 * Factor));
             int closeWidth = _names.Length > 1 ? Math.Max(12, (int)Math.Round(17 * Factor)) : 0;
             var textRect = new RectangleF(rect.Left + pad, rect.Top, Math.Max(0, rect.Width - 2 * pad - closeWidth), rect.Height);
