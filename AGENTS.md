@@ -19,7 +19,9 @@ dotnet publish src/ComfyMonitor -c Release -p:PublishSingleFile=true -o publish 
 ```
 
 - Lint（静的チェック）の仕組みは入れていない。ビルド時の警告ゼロを保つ。
-- **二重起動は Mutex で防いでいる。** すでに常駐していると、新しく起動しても何も表示せずに終わる。publish でも、`publish\ComfyMonitor.exe` が実行中だと上書きに失敗する（`UnauthorizedAccessException`）。動作確認の前に、実行中の `ComfyMonitor` プロセスを確認する。自分が起動したものでなければ、ユーザーに止めてもらう。
+- 開発中は、動作確認やビルドのために起動中の `ComfyMonitor` を終了してよい。
+- **二重起動は Mutex で防いでいる。** すでに常駐していると、新しく起動しても何も表示せずに終わる。publish でも、`publish\ComfyMonitor.exe` が実行中だと上書きに失敗する（`UnauthorizedAccessException`）。
+- 作業完了時は開発ビルド版を起動し、ユーザーに画面と動作の確認を促す。起動中の別プロセスがある場合は上記の扱いに従い、起動できたことを完了報告に記す。
 
 ## 全体像
 
