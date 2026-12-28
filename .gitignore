@@ -5,3 +5,4 @@ publish/
 .vs/
 TestResults/
 dist/
+node_modules/

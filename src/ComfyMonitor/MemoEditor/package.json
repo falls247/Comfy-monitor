@@ -1,0 +1,1 @@
+{"name":"comfymonitor-memo-editor","version":"1.0.0","private":true,"type":"module","scripts":{"build":"node build.mjs"},"dependencies":{"@codemirror/commands":"6.8.1","@codemirror/lang-markdown":"6.3.4","@codemirror/language":"6.13.1","@codemirror/state":"6.5.2","@codemirror/view":"6.38.1","@lezer/markdown":"1.8.3"},"devDependencies":{"esbuild":"0.25.12"}}

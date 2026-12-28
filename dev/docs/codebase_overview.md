@@ -48,10 +48,12 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `LayeredWindow.cs` | `UpdateLayeredWindow` のラッパー。ピクセルごとのα値でオーバーレイを画面に出す |
 | `OverlayWidth.cs` | 横幅の計算。文字数で持つ（`OverlayWidthChars`、0 は既定の 30 文字）。補正（`Normalize` / `Effective`）、ドラッグの移動量から文字数（`Drag`）、右端の枠か（`IsRightEdge`）（UI 非依存） |
 | `OverlayMode.cs` | 表示モード（`DisplayMode`：選択項目表示／最小表示）。本体に出す行（`MainRows`。最小表示に時刻を足すかは `CompactRowsFor`）、最小表示中にマウスを乗せて広げるか（`ExpandsOnHover`）と、そのときの上端と向き（`Expand`）、モードを変えて大きさが変わったときの位置（`AnchorResize`）、ダブルクリックの判定（`IsDoubleClick`）、続けて押した回数（`ClickCounter`：ダブル・トリプルクリックの区別）（UI 非依存） |
-| `MemoForm.cs` | メモ欄とタブの操作、編集履歴、Markdown 書式表示、スクロールバー |
+| `MemoForm.cs` | メモ欄とタブの操作、本文・履歴・保存の管理、入力欄の切り替え |
+| `MemoEditorHost.cs` | 同梱ページを WebView2 に読み込み、タブごとに編集・選択を同期する |
+| `MemoEditor/` | CodeMirror の Markdown 編集、表示用装飾、表とキー操作。生成済み `editor.html` を exe に埋め込む |
 | `MemoTabBar.cs` | タブをテーマ別に独自描画し、標準スクロールバーを使わず横送りする |
 | `MemoTabs.cs` | タブの本文・名前・MD 状態と選択を保存。旧 `memo.txt` は残して初回読み込み |
-| `MemoMarkdown.cs` | メモの Markdown 装飾範囲を原文の文字位置で計算する。編集・選択行は装飾しない |
+| `MemoMarkdown.cs` | WebView2 を使用できないときの Markdown 装飾・編集。RichTextBox の原文位置で範囲を計算する |
 | `MemoLogic.cs` | メモ欄の元に戻す・やり直しの履歴（`MemoHistory`：既定 20 件、続けた入力は 1 件にまとめる）、置く位置（`MemoLayout.Place`）、ドラッグ後の高さ（`DraggedHeight`）、オーバーレイの行に置くボタンの位置（`ButtonRects`）、行の文字がボタンにかかるか（`ButtonsNeedOwnRow`）、細いスクロールバーのつまみ（`ScrollThumb` / `FirstLineAt`）、コピー・カットの対象（`Target`）（UI 非依存） |
 | `AppVersion.cs` | 右クリックメニューに出す版（Issue #16）。ビルド時に入れた InformationalVersion を読む |
 | `ShowDesktopShortcut.cs` | Win+D のキー入力と表示状態の一時退避。キー入力は Windows に渡す |
@@ -128,11 +130,10 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | メモ欄のボタンや履歴を変える | `MemoForm`（ボタン・キー操作）→ `MemoHistory`（履歴の件数・まとめ方）/ `MemoLayout` | `MemoHistoryTests` / `MemoLayoutTests` を直す。履歴はメモリにしか無い（再起動で消える） |
 | メモのタブバーを変える | `MemoTabBar`（描画・インライン名前変更・ドラッグ）→ `MemoTabBarLayout`（表示範囲・ヒット判定）→ `MemoForm` | 標準スクロールバーを出さず、3 テーマ・倍率・DPI に合わせる。IME 変換中の Enter は名前の確定に使わない。`MemoTabBarTests` / `MemoFormInteractionTests` を確認する |
 | タブの削除・復元やダイアログを変える | `MemoForm.DeleteTab` / `RestoreClosedTab` / `ShowCompanionDialog` → `OverlayForm.CompanionUiOpen` | 内容ありの削除は設定に関係なく確認。閉じたタブの履歴は終了時に消える。前面維持の競合とメニュー操作は `MemoFormInteractionTests` で確認する |
-| Markdown 表示を変える | `MemoMarkdown.Parse` → `MemoTextBox.RefreshMarkdownStyle` → `MemoForm.SetMarkdown` / `MemoTabs` | 原文の文字位置を使う。選択行は原文を表示し、コピー・カットは隠れた記号を含む原文を使う。IME の変換中は書式の再適用を保留し、変換対象行の前後が一致する間は既存マーカーを現在の文字位置に描く。`MemoMarkdownTests` / `MemoTextBoxMarkdownTests` を確認する |
-| Markdown の行頭記号を変える | `MemoMarkdown.Parse` → `MemoTextBox.DrawMarkdownMarkers` / `CheckboxBounds` → `MemoForm` の `CheckboxClicked` | 非選択行の記号は背景色で幅を保ち、水平線・丸印・チェックを描く。チェックのクリックは `TryToggleCheckbox` と `ApplyEdit` で原文を変更し、履歴と自動保存に通す。選択行は原文を表示する |
+| Markdown の表示・記号・表を変える | `MemoEditor/` の構文解析と装飾 → WebView2 → `MemoForm` | 表示だけを変える操作は原文・履歴・保存に反映しない。互換記法の `[] ` と `[ ] ` は段落内の各行で判定し、記号を編集中は原文を出す。表は全行で同じ比率で列幅を割り振り、メモ欄の幅で折り返す。表操作とチェック切り替えは本文の編集として通知する。生成済み HTML を更新し、原文選択と IME を確認する |
+| 代替の Markdown 入力欄を変える | `MemoMarkdown.Parse` → `MemoTextBox.DrawMarkdownMarkers` / `CheckboxBounds` → `MemoForm` の `CheckboxClicked` | RichTextBox は選択中の行を原文で表示し、IME 変換中の書式適用を保留する。`MemoMarkdownTests` / `MemoTextBoxMarkdownTests` を確認する |
 | MD ボタンの表示を変える | `MemoForm.PublishButtons` → `OverlayForm.DrawMemoButtons` / `MarkdownLabelFontSize` / `MarkdownActiveColor` | 配列は右端から並ぶため MD はカットの後。文字は矩形に収まるサイズで折り返さず描く。ON はテーマ別の明るい背景で示し、クリックは `ToggleMarkdown` と設定保存に通す |
-| リストの Enter 操作を変える | `MemoForm.OnBoxKeyDown` → `MemoMarkdown.TryContinueList` → `ApplyEdit` | IME 変換中と範囲選択中は通常の入力に任せる。空の項目では記号を消して終了し、編集履歴と自動保存を通す |
-| MD の選択や太字操作を変える | `MemoTextBox.ActiveLines` / `QueueMarkdown` / `WndProc` → `MemoForm.OnBoxKeyDown` → `MemoMarkdown.TryToggleBold` | 同じ行の選択移動では書式を更新せず、ドラッグや Shift 選択中は保留する。単語単位の自動選択を無効にし、通常のドラッグは文字位置を使う。本文変更時は古いマーカー位置を破棄し、描画は更新領域に限定する。書式適用や本文差し替えの後はスクロール位置を復元する。非表示属性は RichEdit の CHARFORMAT2 を使い、Ctrl+B は履歴と保存に通す |
+| リストや書式のキー操作を変える | `MemoEditor/` のキー処理 → `MemoForm` の履歴と保存。RichTextBox は `OnBoxKeyDown` → `MemoMarkdown` | IME 変換中の Enter・Esc は IME に渡す。空のリスト項目は Enter で抜ける。貼り付けや書式変更は続けて入力した文字と別に取り消せることを確認する |
 | ComfyUI の API が変わった | `ComfyClient` / `HistoryParser` | 実際の応答を `HistoryParserTests` に追加する |
 
 ## 7. テスト対応表
@@ -147,6 +148,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `MemoTabsTests` | 旧メモの移行、元ファイルの保持、複数タブの保存と破損時の読み込み失敗 |
 | `MemoTabBarTests` | タブ列と追加ボタンの配置、はみ出し時の送り、拡大時のヒット判定 |
 | `MemoFormInteractionTests` | 実際のメモ欄・タブ・メニューと所有ダイアログを使い、インライン名前変更、IME、ドラッグと保存、各削除操作の確認表示と前面表示、編集中のタブ幅変更、未保存本文、キャンセル、復元を検証する |
+| `MemoEditorSessionTests` / `MemoEditor/table.test.js` | 古いタブの通知と通知順序、改行の扱い、表の変形とセルの原文位置 |
 | `MemoMarkdownTests` | 対応記法・選択行・原文の保持とコピー・カット |
 | `OverlayColorTests` | 温度の警告色、サイバーパンクの四隅の透過、SF枠の左右の装飾（内側の二重線・四隅のブラケット・辺中央の太線）の対称性。本体とメモ欄は `ThemePadding` と `FramePath` を共有する。標準以外は高さ調整用パネルを隠し、メモ欄の外側寄りの枠内でドラッグを受ける |
 | `PreviewTests` | output 画像を優先し、無ければ temp を使う。縦横比を保って枠に収める。スライドは最後から最初に戻る |
@@ -256,6 +258,10 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 - GPU の値を突き合わせる：`nvidia-smi --query-gpu=utilization.gpu,memory.used,temperature.gpu --format=csv`
 - 設定：`%APPDATA%\ComfyMonitor\settings.json`（トレイメニューから開ける。保存するとすぐに反映される。`monitor.log` に `settings reloaded` と記録される）
 - 自動起動：`reg query HKCU\Software\Microsoft\Windows\CurrentVersion\Run /v ComfyMonitor`
+- タブ切替と通常終了は、WebView2 から確定済みの本文を受け取ってから進む。初期化失敗時は RichTextBox に戻る。ブラウザー側からの通知はセッション識別子と連番で照合する。`monitor.log` の `memo editor` で読み込みや応答の失敗を追う。
+- エディタのソースを変更したら、`src/ComfyMonitor/MemoEditor` で `npm ci`、`npm run build` を実行して `editor.html` を更新する。`node --test table.test.js` は表の原文処理を検証する。通常の .NET ビルドと配布には生成済み HTML を使う。
+- MD モードの IME を確認するときは、Windows の入力方式で「Google 日本語入力」を選ぶ。太字とタスクの間、リンクのラベル、表セルで `nihongo` を入力し、Space で「日本語」に変換して Enter で確定する。候補が編集中の位置に出ること、変換中の Enter が改行やリスト継続を起こさないこと、確定が 1 回の Undo で戻ることを確認する。
+- Google 日本語入力で変換中に Esc を押し、メモが開いたまま候補だけが閉じることを確認する。続けて別の文を変換し、タブ切替・MD 切替・通常終了の直前に確定する。戻ったときの原文と選択位置を確認し、未確定の候補が別タブに入らないことを確かめる。半透明表示と 125% DPI でも候補ウィンドウの位置とクリックを確認する。
 - 行が一瞬消える・窓の大きさが変わる：`monitor.log` の `diag rows:`（`UpdateView` で行の並びが変わった）と `diag frame:`（`Render` で行数・`ClientSize`・必要な高さ・位置・広げているかが変わった）を時刻で追う。rows が変われば値の側、frame だけならレイアウトの側、どちらも無ければアプリの外。原因が分かるまでの一時的な記録で、特定したら外す。
 
 ## 10. 更新ルール

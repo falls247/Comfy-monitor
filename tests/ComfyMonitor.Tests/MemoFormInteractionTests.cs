@@ -55,7 +55,7 @@ public class MemoFormInteractionTests
             seed.Save(dir);
             using var menu = new ContextMenuStrip();
             using var overlay = new OverlayForm(new AppSettings(), menu);
-            using var memo = new MemoForm(overlay, 200, 1, 1, memoDirectory: dir) { ConfirmClear = false };
+            using var memo = new MemoForm(overlay, 200, 1, 1, memoDirectory: dir, useLivePreview: false) { ConfirmClear = false };
             overlay.Show();
             memo.Toggle();
             Application.DoEvents();

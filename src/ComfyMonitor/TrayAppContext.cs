@@ -1164,8 +1164,13 @@ internal sealed partial class TrayAppContext : ApplicationContext
         }
     }
 
-    protected override void ExitThreadCore()
+    private bool _exitStarted;
+
+    protected override async void ExitThreadCore()
     {
+        if (_exitStarted) return;
+        _exitStarted = true;
+        await _memo.CloseForExitAsync();
         AppLog.Write(_exitReason is not null
             ? $"exit requested: {_exitReason}"
             : $"exit requested: 理由不明 ({LifecycleLog.CallerSummary(1)})");
@@ -1180,7 +1185,6 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _tray.Visible = false; // 先に消さないとトレイに残骸が残る
         _tray.Icon?.Dispose();
         _tray.Dispose();
-        _memo.CloseForExit(); // 書きかけのメモを保存する
         _overlay.Close();
         _gpu.Dispose();
         _sys.Dispose();

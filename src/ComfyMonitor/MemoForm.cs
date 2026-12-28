@@ -41,6 +41,12 @@ internal sealed class MemoForm : Form
     private readonly OverlayForm _anchor;
     private OverlayTheme _theme;
     private readonly MemoTextBox _box;
+    private MemoEditorHost? _editor;
+    private readonly bool _useLivePreview;
+    private bool _editorReady, _editorFailed, _editorActive;
+    private double _editorScroll;
+    private int _editorAnchor, _editorHead;
+    private readonly SemaphoreSlim _editorGate = new(1, 1);
     private readonly Panel _grip;
     private readonly Panel _body;
     private readonly MemoScrollBar _scroll;
@@ -85,9 +91,10 @@ internal sealed class MemoForm : Form
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     public bool ConfirmClear { get; set; } = true;
 
-    public MemoForm(OverlayForm anchor, int height, double opacity, double scale, bool legacyMarkdown = false, string? memoDirectory = null)
+    public MemoForm(OverlayForm anchor, int height, double opacity, double scale, bool legacyMarkdown = false, string? memoDirectory = null, bool useLivePreview = true)
     {
         _anchor = anchor;
+        _useLivePreview = useLivePreview;
         _memoDirectory = memoDirectory ?? AppSettings.Directory;
         _tabs = MemoTabs.Load(_memoDirectory, legacyMarkdown);
         _height = Math.Max(MinHeight, height);
@@ -118,6 +125,11 @@ internal sealed class MemoForm : Form
         _box.KeyDown += OnBoxKeyDown;
         _box.ViewChanged += (_, _) => UpdateScrollBar();
         _box.UndoRequested += (_, _) => Undo();
+        _box.ImeCompositionEnded += (_, _) =>
+        {
+            if (_editorReady && !_editorActive && _markdown && Visible)
+                BeginInvoke((Action)(() => RunTransition(() => { })));
+        };
         _box.CheckboxClicked += (_, span) =>
         {
             if (MemoMarkdown.TryToggleCheckbox(_box.Text, span, out string updated))
@@ -139,8 +151,8 @@ internal sealed class MemoForm : Form
 
         _body = new Panel { Dock = DockStyle.Fill, Padding = new Padding(6, 4, 2, 4), BackColor = Back };
         _tabStrip = new MemoTabBar();
-        _tabStrip.AddRequested += AddTab;
-        _tabStrip.SelectRequested += SelectTab;
+        _tabStrip.AddRequested += () => RunTransition(AddTab);
+        _tabStrip.SelectRequested += index => WithTab(index, SelectTab);
         _tabStrip.RenameRequested += RenameTab;
         _tabStrip.RenameCommitted += (index, name) =>
         {
@@ -150,15 +162,15 @@ internal sealed class MemoForm : Form
             MarkDirty();
         };
         _tabStrip.ReorderRequested += ReorderTab;
-        _tabStrip.DeleteRequested += DeleteTab;
+        _tabStrip.DeleteRequested += index => WithTab(index, DeleteTab);
         _tabStrip.MenuRequested += (index, point) =>
         {
             var menu = new ContextMenuStrip();
             _tabMenu = menu;
             menu.Items.Add("名前を変更", null, (_, _) => BeginInvoke((Action)(() => RenameTab(index))));
-            var delete = menu.Items.Add("削除", null, (_, _) => BeginInvoke((Action)(() => DeleteTab(index))));
+            var delete = menu.Items.Add("削除", null, (_, _) => WithTab(index, DeleteTab));
             delete.Enabled = _tabs.Tabs.Count > 1;
-            var restore = menu.Items.Add("閉じたタブを復元", null, (_, _) => BeginInvoke((Action)RestoreClosedTab));
+            var restore = menu.Items.Add("閉じたタブを復元", null, (_, _) => BeginInvoke((Action)(() => RunTransition(RestoreClosedTab))));
             restore.Enabled = _closedTabs.Count > 0;
             _anchor.CompanionUiOpen = true;
             menu.Closed += (_, _) => { _tabMenu = null; _anchor.CompanionUiOpen = false; BeginInvoke((Action)menu.Dispose); };
@@ -180,11 +192,11 @@ internal sealed class MemoForm : Form
         Controls.Add(_body);
         Controls.Add(_grip);
 
-        _cutAction = Cut;
-        _copyAction = Copy;
-        _undoAction = Undo;
-        _clearAction = ClearAll;
-        _markdownAction = ToggleMarkdown;
+        _cutAction = () => RunTransition(Cut);
+        _copyAction = () => RunTransition(Copy);
+        _undoAction = () => RunTransition(Undo);
+        _clearAction = () => RunTransition(ClearAll);
+        _markdownAction = () => RunTransition(ToggleMarkdown);
 
         _saveTimer.Tick += (_, _) => Save();
         _copiedTimer.Tick += (_, _) =>
@@ -244,9 +256,10 @@ internal sealed class MemoForm : Form
         Show();
         Reposition(); // 初めて出したときは、作った後に大きさが変わることがある
         LayoutBody();
+        RunTransition(() => { });
         FocusBox();
-        _box.Select(_box.TextLength, 0);
-        _box.ScrollToCaret();
+        if (!_editorActive) { _box.Select(_box.TextLength, 0); _box.ScrollToCaret(); }
+        else _editor?.FocusEditor();
     }
 
     private int ScaledMin => MemoLayout.ScaledHeight(MinHeight, _scale);
@@ -315,6 +328,7 @@ internal sealed class MemoForm : Form
         _body.Invalidate(true);
         _box.RefreshMarkdownStyle();
         RebuildTabs();
+        UpdateEditorTheme();
     }
 
     private void UpdateFrameRegion()
@@ -395,11 +409,163 @@ internal sealed class MemoForm : Form
 
     // ---- 入力欄とスクロールバーの配置 ----
 
+    private async void RunTransition(Action action)
+    {
+        await _editorGate.WaitAsync();
+        try
+        {
+            if (_closing || IsDisposed) return;
+            bool wasActive = _editorActive;
+            if (wasActive && _editor is not null) await _editor.FlushAsync();
+            if (_closing || IsDisposed) return;
+            var previousTab = ActiveTab;
+            bool previousMarkdown = _markdown;
+            var previousState = Snapshot();
+            action();
+            bool changedEditor = !ReferenceEquals(previousTab, ActiveTab) || previousMarkdown != _markdown;
+            if (changedEditor || !wasActive || !_editorActive)
+                SwitchEditor();
+            else if (_editor is not null)
+            {
+                var current = Snapshot();
+                if (current != previousState)
+                {
+                    int start = current.SelectionStart;
+                    _editorAnchor = start; _editorHead = start + current.SelectionLength;
+                    _editor.Restore(NormalizeEditorText(current.Text), _editorAnchor, _editorHead, _editorScroll);
+                }
+                else _editor.Resume();
+                if (Visible) _editor.FocusEditor();
+            }
+        }
+        catch (Exception ex)
+        {
+            AppLog.Write($"memo editor transition: {ex.Message}");
+            _editor?.ReportFailure(ex.Message);
+        }
+        finally { _editorGate.Release(); }
+    }
+
+    private void WithTab(int index, Action<int> action)
+    {
+        if (index < 0 || index >= _tabs.Tabs.Count) return;
+        var tab = _tabs.Tabs[index];
+        RunTransition(() => { int current = _tabs.Tabs.IndexOf(tab); if (current >= 0) action(current); });
+    }
+
+    private void SwitchEditor()
+    {
+        if (!_markdown || _editorFailed || !_useLivePreview)
+        {
+            bool returnFocus = _editorActive;
+            _editorActive = false;
+            if (_editor is not null) _editor.Control.Visible = false;
+            _box.Visible = _scroll.Visible = true;
+            if (returnFocus && Visible) _box.Focus();
+            return;
+        }
+        if (_editor is null)
+        {
+            _editor = new MemoEditorHost();
+            _body.Controls.Add(_editor.Control);
+            _editor.StateChanged += OnEditorState;
+            _editor.ContextMenu += ShowEditorMenu;
+            _editor.Command += HandleEditorCommand;
+            _editor.Failed += reason =>
+            {
+                AppLog.Write($"memo editor: {reason}");
+                _editorFailed = true; _editorActive = false;
+                _editor.Control.Visible = false;
+                _box.Visible = _scroll.Visible = true;
+                _box.SetMarkdown(_markdown);
+                if (Visible && !_closing && IsHandleCreated)
+                    BeginInvoke((Action)(() => MessageBox.Show(this, $"Markdown エディターを使用できないため、従来の入力欄に切り替えた。\n理由: {reason}", "ComfyMonitor", MessageBoxButtons.OK, MessageBoxIcon.Warning)));
+            };
+            LayoutBody();
+            _ = InitializeEditorAsync(_editor);
+            return;
+        }
+        if (!_editorReady || IsDisposed || _box.IsImeComposing) return;
+        _editorActive = true;
+        _box.SetMarkdown(false);
+        _box.Visible = _scroll.Visible = false;
+        _editor.Control.Visible = true;
+        _editor.Control.BringToFront();
+        UpdateEditorTheme();
+        LoadEditor();
+        if (Visible) _editor.FocusEditor();
+    }
+
+    private void HandleEditorCommand(string command)
+    {
+        switch (command)
+        {
+            case "hide": Hide(); break;
+            case "undo": RunTransition(Undo); break;
+            case "redo": RunTransition(Redo); break;
+            case "rename-tab": RenameTab(_tabs.Selected); break;
+            case "restore-tab": RunTransition(RestoreClosedTab); break;
+        }
+    }
+
+    private async Task InitializeEditorAsync(MemoEditorHost editor)
+    {
+        bool ready = await editor.InitializeAsync();
+        await _editorGate.WaitAsync();
+        try
+        {
+            if (_closing || IsDisposed || !ReferenceEquals(editor, _editor)) return;
+            _editorReady = ready;
+            if (ready && _markdown && Visible) SwitchEditor();
+        }
+        finally { _editorGate.Release(); }
+    }
+
+    private void UpdateEditorTheme()
+    {
+        if (!_editorReady || _editor is null) return;
+        Color accent = _theme == OverlayTheme.Cyberpunk ? Color.DeepPink : Color.Turquoise;
+        _editor.Theme(_box.ForeColor, _box.BackColor, accent, BaseFontPt * 96.0 / 72.0);
+    }
+
+    private void LoadEditor()
+    {
+        if (!_editorActive || _editor is null) return;
+        int start = _box.SelectionStart;
+        if (Math.Min(_editorAnchor, _editorHead) != start || Math.Abs(_editorHead - _editorAnchor) != _box.SelectionLength)
+        { _editorAnchor = start; _editorHead = start + _box.SelectionLength; }
+        _editor.Load(NormalizeEditorText(_box.Text), _editorAnchor, _editorHead, _editorScroll);
+    }
+
+    internal static string NormalizeEditorText(string text) => text.Replace("\r\n", "\n").Replace('\r', '\n');
+
+    private void OnEditorState(string text, int anchor, int head, double scroll, string kind)
+    {
+        if (!_editorActive) return;
+        var before = _current;
+        bool changed = text != NormalizeEditorText(before.Text);
+        if (changed)
+        {
+            if (kind == "typing") _history.PushTyping(before, _clock.ElapsedMilliseconds);
+            else _history.PushAction(before);
+        }
+        _editorAnchor = anchor; _editorHead = head; _editorScroll = scroll;
+        if (changed) SetTextSilently(text);
+        _box.Select(Math.Min(anchor, head), Math.Abs(head - anchor));
+        _current = Snapshot();
+        if (changed)
+        {
+            ActiveTab.Text = text;
+            MarkDirty();
+            PublishButtons();
+        }
+    }
+
     public void SetMarkdown(bool enabled)
     {
         if (_markdown == enabled) return;
         _markdown = enabled;
-        _box.SetMarkdown(enabled);
+        _box.SetMarkdown(enabled && !_editorActive);
         PublishButtons();
     }
 
@@ -420,11 +586,13 @@ internal sealed class MemoForm : Form
     private void SelectTab(int index)
     {
         if (index == _tabs.Selected || index < 0 || index >= _tabs.Tabs.Count) return;
-        ActiveTab.Text = _box.Text;
+        if (!_editorActive) ActiveTab.Text = _box.Text;
         ActiveTab.State = Snapshot();
         ActiveTab.Scroll = _box.GetScrollPosition();
+        ActiveTab.EditorScroll = _editorScroll; ActiveTab.EditorAnchor = _editorAnchor; ActiveTab.EditorHead = _editorHead;
         _tabs.Selected = index;
         var tab = ActiveTab;
+        _editorScroll = tab.EditorScroll; _editorAnchor = tab.EditorAnchor; _editorHead = tab.EditorHead;
         SetTextSilently(tab.Text);
         int start = Math.Clamp(tab.State.SelectionStart, 0, tab.Text.Length);
         _box.Select(start, Math.Clamp(tab.State.SelectionLength, 0, tab.Text.Length - start));
@@ -447,7 +615,7 @@ internal sealed class MemoForm : Form
     {
         if (_tabs.Tabs.Count <= 1 || index < 0 || index >= _tabs.Tabs.Count) return;
         var tab = _tabs.Tabs[index];
-        if (index == _tabs.Selected) { tab.Text = _box.Text; tab.State = Snapshot(); tab.Scroll = _box.GetScrollPosition(); }
+        if (index == _tabs.Selected) { if (!_editorActive) tab.Text = _box.Text; tab.State = Snapshot(); tab.Scroll = _box.GetScrollPosition(); }
         if (tab.Text.Length > 0 && !ConfirmTabDelete(tab.Name)) return;
         if (index == _tabs.Selected) SelectTab(index == 0 ? 1 : index - 1);
         _closedTabs.Push((tab, index));
@@ -521,6 +689,7 @@ internal sealed class MemoForm : Form
             _box.Bounds = box;
         }
 
+        if (_editor is not null) _editor.Control.Bounds = new Rectangle(box.Left, box.Top, box.Width + ScrollBarGap + ScrollBarWidth, box.Height);
         _scroll.Bounds = new Rectangle(box.Right + ScrollBarGap, box.Top, ScrollBarWidth, box.Height);
         UpdateScrollBar();
     }
@@ -600,7 +769,7 @@ internal sealed class MemoForm : Form
         }
 
         Activate();
-        _box.Focus();
+        if (_editorActive) _editor?.FocusEditor(); else _box.Focus();
     }
 
     private void Copy()
@@ -728,24 +897,62 @@ internal sealed class MemoForm : Form
     /// TextBox 標準の編集メニューの代わり。標準の「元に戻す」は TextBox 自身の履歴（1 回分）を使うので、
     /// ボタンでの変更を戻せず、やり直しも無い。
     /// </summary>
+    private void ShowEditorMenu(Point point)
+    {
+        if (_editor is null || !_editorActive || IsDisposed || !Visible) return;
+        try
+        {
+            var menu = _box.ContextMenuStrip;
+            if (menu is null) return;
+            _anchor.CompanionUiOpen = true;
+            menu.Show(_editor.Control, point);
+        }
+        catch (Exception ex)
+        {
+            _anchor.CompanionUiOpen = false;
+            AppLog.Write($"memo editor menu: {ex.Message}");
+            _editor.ReportFailure(ex.Message);
+        }
+    }
+
+    private void SendEditorEdit(string command)
+    {
+        if (!_editorActive || _editor is null) return;
+        _editor.Edit(command);
+        if (Visible) _editor.FocusEditor();
+    }
+
     private ContextMenuStrip BuildEditMenu()
     {
-        var undo = new ToolStripMenuItem("元に戻す(&U)", null, (_, _) => Undo()) { ShortcutKeyDisplayString = "Ctrl+Z" };
-        var redo = new ToolStripMenuItem("やり直し(&R)", null, (_, _) => Redo()) { ShortcutKeyDisplayString = "Ctrl+Y" };
-        var cut = new ToolStripMenuItem("切り取り(&T)", null, (_, _) => _box.Cut()) { ShortcutKeyDisplayString = "Ctrl+X" };
-        var copy = new ToolStripMenuItem("コピー(&C)", null, (_, _) => _box.Copy()) { ShortcutKeyDisplayString = "Ctrl+C" };
-        var paste = new ToolStripMenuItem("貼り付け(&P)", null, (_, _) => _box.Paste()) { ShortcutKeyDisplayString = "Ctrl+V" };
-        var delete = new ToolStripMenuItem("削除(&D)", null, (_, _) => _box.DeleteSelection());
-        var all = new ToolStripMenuItem("すべて選択(&A)", null, (_, _) => _box.SelectAll()) { ShortcutKeyDisplayString = "Ctrl+A" };
+        var undo = new ToolStripMenuItem("元に戻す(&U)", null, (_, _) => RunTransition(() => Undo())) { ShortcutKeyDisplayString = "Ctrl+Z" };
+        var redo = new ToolStripMenuItem("やり直し(&R)", null, (_, _) => RunTransition(() => Redo())) { ShortcutKeyDisplayString = "Ctrl+Y" };
+        var cut = new ToolStripMenuItem("切り取り(&T)", null, (_, _) => { if (_editorActive) SendEditorEdit("cut"); else RunTransition(() => _box.Cut()); }) { ShortcutKeyDisplayString = "Ctrl+X" };
+        var copy = new ToolStripMenuItem("コピー(&C)", null, (_, _) => { if (_editorActive) SendEditorEdit("copy"); else RunTransition(() => _box.Copy()); }) { ShortcutKeyDisplayString = "Ctrl+C" };
+        var paste = new ToolStripMenuItem("貼り付け(&P)", null, (_, _) => RunTransition(() => _box.Paste())) { ShortcutKeyDisplayString = "Ctrl+V" };
+        var delete = new ToolStripMenuItem("削除(&D)", null, (_, _) => RunTransition(() => _box.DeleteSelection()));
+        var all = new ToolStripMenuItem("すべて選択(&A)", null, (_, _) => RunTransition(() => _box.SelectAll())) { ShortcutKeyDisplayString = "Ctrl+A" };
 
         var menu = new ContextMenuStrip();
-        menu.Items.AddRange([undo, redo, new ToolStripSeparator(), cut, copy, paste, delete, new ToolStripSeparator(), all]);
+        var table = new ToolStripMenuItem("表");
+        foreach (var (label, command) in new (string, string)[]
+        {
+            ("表を挿入", "table-insert"), ("行を追加", "table-add-row"), ("行を削除", "table-delete-row"),
+            ("行を上へ", "table-move-row-up"), ("行を下へ", "table-move-row-down"),
+            ("列を追加", "table-add-column"), ("列を削除", "table-delete-column"),
+            ("列を左へ", "table-move-column-left"), ("列を右へ", "table-move-column-right"),
+            ("昇順で並べ替え", "table-sort-asc"), ("降順で並べ替え", "table-sort-desc"),
+            ("列を左揃え", "table-align-left"), ("列を中央揃え", "table-align-center"), ("列を右揃え", "table-align-right")
+        }) table.DropDownItems.Add(label, null, (_, _) => SendEditorEdit(command));
+        menu.Items.AddRange([undo, redo, new ToolStripSeparator(), cut, copy, paste, delete, new ToolStripSeparator(), all, table]);
+        menu.Closed += (_, _) => _anchor.CompanionUiOpen = false;
         menu.Opening += (_, _) =>
         {
             bool selected = _box.SelectionLength > 0;
             undo.Enabled = _history.Count > 0;
             redo.Enabled = _history.CanRedo;
-            cut.Enabled = copy.Enabled = delete.Enabled = selected;
+            cut.Enabled = copy.Enabled = _editorActive ? _box.TextLength > 0 : selected;
+            delete.Enabled = selected;
+            table.Visible = _editorActive;
             all.Enabled = _box.TextLength > 0;
         };
         return menu;
@@ -802,7 +1009,7 @@ internal sealed class MemoForm : Form
 
     protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
     {
-        if (keyData == (Keys.Control | Keys.Shift | Keys.T)) { RestoreClosedTab(); return true; }
+        if (keyData == (Keys.Control | Keys.Shift | Keys.T)) { RunTransition(RestoreClosedTab); return true; }
         if (keyData == Keys.F2) { RenameTab(_tabs.Selected); return true; }
         return base.ProcessCmdKey(ref msg, keyData);
     }
@@ -873,6 +1080,17 @@ internal sealed class MemoForm : Form
     {
         _closing = true;
         Save();
+        Hide();
+        Close();
+    }
+
+    public async Task CloseForExitAsync()
+    {
+        _closing = true;
+        await _editorGate.WaitAsync();
+        try { if (_editorActive && _editor is not null) await _editor.FlushAsync(); }
+        finally { _editorGate.Release(); }
+        Save();
         Hide(); // オーバーレイのボタンと、ボタン用に足した行を先に片付ける（位置を元に戻して保存する）
         Close();
     }
@@ -881,6 +1099,7 @@ internal sealed class MemoForm : Form
     {
         if (disposing)
         {
+            _editor?.Dispose();
             _saveTimer.Dispose();
             _copiedTimer.Dispose();
             _textFont.Dispose();
@@ -925,6 +1144,7 @@ internal sealed class MemoTextBox : RichTextBox
     private string? _formattedText;
     public MemoTextBox() => AutoWordSelection = false;
     public event EventHandler<MarkdownSpan>? CheckboxClicked;
+    internal event EventHandler? ImeCompositionEnded;
     [System.ComponentModel.DesignerSerializationVisibility(System.ComponentModel.DesignerSerializationVisibility.Hidden)]
     internal Action<string> WriteClipboard { get; set; } = Clipboard.SetText;
 
@@ -1359,6 +1579,7 @@ internal sealed class MemoTextBox : RichTextBox
             _compositionLines = null;
             if (_markdown) QueueMarkdown();
             else if (_formatDeferred) RefreshMarkdown();
+            ImeCompositionEnded?.Invoke(this, EventArgs.Empty);
             return;
         }
         if (m.Msg == WM_MOUSEWHEEL)
