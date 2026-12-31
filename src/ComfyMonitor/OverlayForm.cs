@@ -80,6 +80,11 @@ internal sealed partial class OverlayForm : Form
     // 外れたことは MouseLeave に頼らず、カーソルの位置を見て判定する（ドラッグ中などに MouseLeave が来ないことがあるため）
     private readonly System.Windows.Forms.Timer _hoverTimer = new() { Interval = 50 };
     private readonly System.Diagnostics.Stopwatch _hoverClock = new();
+    private readonly System.Windows.Forms.Timer _clockHoverTimer = new() { Interval = 50 };
+    private readonly System.Diagnostics.Stopwatch _clockHoverElapsed = new();
+    private readonly ToolTip _clockTip = new() { ShowAlways = true };
+    private const int ClockHoverDelayMs = 700;
+    private bool _clockTipVisible;
     private int _hoverDelayMs;
     private bool _hoverExpand;       // false なら、最小表示中にマウスを乗せても広げない
     private bool _expanded;          // マウスオーバーで広げている間 true
@@ -195,6 +200,7 @@ internal sealed partial class OverlayForm : Form
         _hoverExpand = settings.HoverExpand;
         InitTimer(settings);
         _hoverTimer.Tick += (_, _) => TrackHover();
+        _clockHoverTimer.Tick += (_, _) => TrackClockHover(PointToClient(Cursor.Position));
         _slideTimer.Interval = (int)Math.Round(settings.PreviewIntervalSec * 1000);
         _playlist.StopAtLast = settings.PreviewStopAtLast;
         _slideTimer.Tick += async (_, _) => await AdvanceSlideAsync();
@@ -428,6 +434,9 @@ internal sealed partial class OverlayForm : Form
     }
 
     // ---- 時刻 ----
+
+    internal static string PacificStandardTimeText(DateTimeOffset now) =>
+        now.ToOffset(TimeSpan.FromHours(-8)).ToString("'PST' yyyy/MM/dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture);
 
     /// <summary>
     /// 時刻の日付と時分秒。書式はテーマに合わせる（標準 2026/12/20、SF は ISO 8601 風の 2026-12-20、
@@ -1025,6 +1034,7 @@ internal sealed partial class OverlayForm : Form
 
         if (!Visible)
         {
+            StopClockHover();
             CancelTimerPress();
         }
 
@@ -1559,6 +1569,7 @@ internal sealed partial class OverlayForm : Form
 
         SetHotButton(HitMemoButton(e.Location));
         SetHotTimerButton(HitTimerButton(e.Location));
+        TrackClockHover(e.Location);
         // 右端の枠に乗せたら左右の矢印にして、掴めることを示す
         Cursor = OnRightEdge(e.Location) ? Cursors.SizeWE : Cursors.Default;
     }
@@ -1696,6 +1707,7 @@ internal sealed partial class OverlayForm : Form
     protected override void OnMouseLeave(EventArgs e)
     {
         base.OnMouseLeave(e);
+        StopClockHover();
         SetHotButton(-1);
         SetHotTimerButton(-1);
     }
@@ -1929,6 +1941,7 @@ internal sealed partial class OverlayForm : Form
     protected override void OnMouseDown(MouseEventArgs e)
     {
         base.OnMouseDown(e);
+        StopClockHover();
         if (e.Button != MouseButtons.Left)
         {
             return;
@@ -2035,6 +2048,40 @@ internal sealed partial class OverlayForm : Form
         return rect.Contains(point);
     }
 
+    private void TrackClockHover(Point point)
+    {
+        if (!Visible || MenuOpen || CompanionUiOpen || MouseButtons != MouseButtons.None
+            || !HitClockRow(point) || OnRightEdge(point) || HitMemoButton(point) >= 0)
+        {
+            StopClockHover();
+            return;
+        }
+
+        if (!_clockHoverElapsed.IsRunning)
+        {
+            _clockHoverElapsed.Start();
+            _clockHoverTimer.Start();
+        }
+
+        if (_clockTipVisible || _clockHoverElapsed.ElapsedMilliseconds < ClockHoverDelayMs) return;
+
+        _clockTip.Show(PacificStandardTimeText(DateTimeOffset.UtcNow), this, point.X, point.Y + Cursor.Size.Height);
+        _clockTipVisible = true;
+    }
+
+    private void StopClockHover()
+    {
+        if (!_clockHoverElapsed.IsRunning) return;
+
+        _clockHoverElapsed.Reset();
+        _clockHoverTimer.Stop();
+        if (_clockTipVisible)
+        {
+            _clockTip.Hide(this);
+            _clockTipVisible = false;
+        }
+    }
+
     // ---- 表示モードとマウスオーバー ----
 
     public void SetDisplayMode(DisplayMode mode, bool commitScale = true)
@@ -2085,6 +2132,7 @@ internal sealed partial class OverlayForm : Form
     protected override void OnMouseEnter(EventArgs e)
     {
         base.OnMouseEnter(e);
+        TrackClockHover(PointToClient(Cursor.Position));
         if (OverlayMode.ExpandsOnHover(_mode, _hoverExpand) && !_hoverTimer.Enabled)
         {
             StartHover();
@@ -2191,6 +2239,9 @@ internal sealed partial class OverlayForm : Form
     {
         if (disposing)
         {
+            StopClockHover();
+            _clockHoverTimer.Dispose();
+            _clockTip.Dispose();
             _topmostKeeper?.Dispose();
             _slideTimer.Dispose();
             _animTimer.Dispose();

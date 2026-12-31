@@ -805,6 +805,15 @@ public class SystemMonitorTests
             Assert.Equal("03:04:05", OverlayForm.ClockParts(theme, t).Time);
         }
     }
+
+    [Theory]
+    [InlineData(1, "PST 2025/12/31 20:05:06")]
+    [InlineData(7, "PST 2026/06/30 20:05:06")]
+    public void PacificStandardTime_UsesUtcMinusEightYearRound(int month, string expected)
+    {
+        var utc = new DateTimeOffset(2026, month, 1, 4, 5, 6, TimeSpan.Zero);
+        Assert.Equal(expected, OverlayForm.PacificStandardTimeText(utc));
+    }
 }
 
 public class ClockAlarmTests
