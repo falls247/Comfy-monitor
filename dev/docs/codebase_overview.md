@@ -112,6 +112,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | 更新間隔の候補を変える | `TrayAppContext.PollChoicesSec` / `SlideChoicesSec` | 候補にない値も settings.json で指定できる |
 | 時刻の書式・色を変える | `OverlayForm.ClockParts` / `ClockText` / `ClockColor` / `ClockDateColor`（サイバーパンクの日付だけ Cyan。通常の行は `DrawTinted` で日付の部分だけ塗り分け、省略するときは 1 色）→ 大きく出す行は `ClockRow` と `DrawRows`（`Big` の行）・`UpdateBigRowHeight` | 通常の行は 30 文字（`RowChars`）に収める。大きな文字（`BigFontRatio` 2 倍）は、時分秒と日付を合わせて行の幅に収める。`Clock_MapsToShowClockAndFormatsPerTheme` を直す |
 | 時刻アラームを変える | `ClockAlarmSchedule` → `Format.AlarmCountdown` → `ClockAlarmForm` → `OverlayForm.HitClockRow` / `ClockAlarmRequested` / `ClockAlarmText` / `SetClockAlarm` → `TrayAppContext.ClockAlarm.cs` → `AppSettings.ClockAlarmAt` | `ClockAlarmTests` で翌日・確認・発報時刻・残り時間・HH:MM:SS 書式・テーマ別スタイル・モード別表示・設定保存を確かめる。発報後は設定と行を消し、タイマー完了と同じ通知音を使う |
+| 時刻のホバー表示を変える | `OverlayForm.HitClockRow` → `TrackClockHover` / `StopClockHover` → `PacificStandardTimeText` | 時刻行に 700 ms 乗せると、その時点の太平洋標準時（通年 UTC−8）を表示する。行の外に出るかクリックすると消える。判定は最小表示の展開とは独立する |
 | 横幅の範囲・掴める枠を変える | `OverlayWidth`（範囲・`Drag`・`IsRightEdge`）→ `OverlayForm.GripWidth` / `PressRightEdge` / `EndResize` / `DrawResizeGrip` | `OverlayWidthTests` を直す。幅は文字数で保存する（拡大率・DPI が変わっても同じ見た目の幅に） |
 | タイマーの動きを変える | `CountdownTimer` → `TrayAppContext.Timer.cs`（`OnTimerButton` / `PushTimerView` / `UpdateTimerSound`）→ `OverlayForm.Timer.cs` | `CountdownTimerTests` を直す。調整中のリセットは最後に開始した設定へ戻し、完了後は `0:00` にする。狭い幅ではボタンを縮小する。残りは経過時刻から計算する |
 | 明滅の波形・色を変える | `AlertWave` → `OverlayForm.DrawAlertTint` | `VisualAlertTests` を直す。1 秒に 3 回を超えない |
@@ -168,6 +169,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `CpuUtilityTests` | CPU 使用率はタスクマネージャーと同じく 100% で止める。NaN は null |
 | `CpuClockTests` | 実効クロックは基本クロック × % Processor Performance（100% 超えあり）。カウンタが取れない（0・NaN）ときは null |
 | `RowVisibilityTests`（`SystemMonitorTests` 内） | `Show*` と行の対応（プレビューは `PreviewEnabled`）。文字の行が全部オフなら ComfyUI の行を足す。文字の最後の 1 行はメニューでオフにできない。プレビューはいつでもオフにできる |
+| `PacificStandardTime_UsesUtcMinusEightYearRound`（`SystemMonitorTests` 内） | 夏と冬のどちらも UTC−8 で、日付が前日に変わる時刻の書式 |
 | `DisplayModeTests` | 既定は選択項目表示、知らない値でも設定ファイル全体を壊れた扱いにしない。最小表示は CPU・MEM だけ。マウスを乗せて広げるとき、画面の下半分なら上へ（下端を動かさない）、上半分なら下へ広げ、本体のあるモニターからはみ出さない。モード切替で下半分なら下端をそろえる。ダブルクリックは時刻と位置で判定する。マウスを乗せて広げるのは最小表示で `HoverExpand` がオンのときだけ（キーが無い設定ファイルではオン） |
 | `IoMonitorTests` | ディスク・通信量の行は既定で出さない。ディスクの行は「いつも出せる行」に数えない。設定の配列は中身で比べてログに出す。速度は 5 文字以内。ドライブ文字の無いディスクは `Disk<番号>`。PDH のアダプタ名の置き換え。アクティブな時間は 100 − % Idle Time を 0〜100 に収める。通信のバーは送受信の多いほう ÷ リンク速度 |
 | `TopmostKeeperTests` | オーバーレイより上にあって重なっているタスクバー（`Shell_TrayWnd` / `Shell_SecondaryTrayWnd`）を見つける。重ならなければ何もしない。複数あれば一番上のもの。間にオーバーレイに重なる自プロセスの窓（メニューなど）があれば上げない（Issue #20） |
