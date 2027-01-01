@@ -39,6 +39,8 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `Thumbnail.cs` | プレビュー用の縮小画像の生成（`Create`）と、枠に収めるサイズの計算（`Fit`） |
 | `CountdownTimer.cs` | タイマーの状態（`CountdownTimer`：経過時刻から残りを計算。完了は 1 回だけ）、長押し（`HoldRepeat`）、ボタンの配置（`TimerLayout`）。UI 非依存 |
 | `ClockAlarm.cs` | 時刻アラームの翌日設定・確認要否・発報時刻・残り時間の判定（`ClockAlarmSchedule`）。UI 非依存 |
+| `AnalogClock.cs` | 時刻表示形式（`ClockStyle`）と、四角いアナログ時計の針角度・正方形外周交点・2 段年月日・配置・サイバーパンク 12 時マーカー傾きの計算（`AnalogClock`）。UI 非依存 |
+| `OverlayForm.AnalogClock.cs` | `OverlayForm` のアナログ時計モード（高さ 6 行分、テーマ別文字盤と右側 2 段年月日）の GDI+ 描画 |
 | `ClockAlarmForm.cs` | 時刻の行のダブルクリックで開く枠なしダイアログ。時分秒の上下のボタンで調整し、テーマの色・枠・フォントを本体と合わせる |
 | `VisualAlert.cs` | パルス・フラッシュの波形（`AlertWave`）と状態（`VisualAlert`：原因ごとに持ち、フラッシュ優先）。UI 非依存 |
 | `OverlayForm.Timer.cs` | `OverlayForm` のタイマー行の描画・ボタン操作と、明滅の描画（`_alertTimer`） |
@@ -110,7 +112,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | ディスク・通信量の表示を変える | `IoMonitor`（取得）→ `OverlayForm.UpdateView` の末尾（行の文字・バー）→ メニューは `TrayAppContext.RebuildIoItems` | 既定の行の幅（30 文字）に収める。速度は `Format.Rate`（5 文字以内）。`IoMonitorTests` を直す |
 | 最小表示の行や、マウスを乗せたときの広げ方を変える | `OverlayMode.CompactRows` / `ExpandsOnHover` / `Expand` / `AnchorResize` → `OverlayForm.SetDisplayMode` / `SetHoverExpand` / `TrackHover` / `Collapse` / `CurrentRows` | `DisplayModeTests` を直す |
 | 更新間隔の候補を変える | `TrayAppContext.PollChoicesSec` / `SlideChoicesSec` | 候補にない値も settings.json で指定できる |
-| 時刻の書式・色を変える | `OverlayForm.ClockParts` / `ClockText` / `ClockColor` / `ClockDateColor`（サイバーパンクの日付だけ Cyan。通常の行は `DrawTinted` で日付の部分だけ塗り分け、省略するときは 1 色）→ 大きく出す行は `ClockRow` と `DrawRows`（`Big` の行）・`UpdateBigRowHeight` | 通常の行は 30 文字（`RowChars`）に収める。大きな文字（`BigFontRatio` 2 倍）は、時分秒と日付を合わせて行の幅に収める。`Clock_MapsToShowClockAndFormatsPerTheme` を直す |
+| 時刻の書式・色を変える | `OverlayForm.ClockParts` / `ClockText` / `ClockColor` / `ClockDateColor`（サイバーパンクの日付だけ Cyan。通常の行は `DrawTinted` で日付の部分だけ塗り分け、省略するときは 1 色）→ 大きく出す行は `ClockRow` と `DrawRows`（`Big` の行）・`UpdateBigRowHeight` → アナログ時計は `AnalogClock.cs` / `OverlayForm.AnalogClock.cs` | 通常の行は 30 文字（`RowChars`）に収める。大きな文字（`BigFontRatio` 2 倍）は、時分秒と日付を合わせて行の幅に収める。アナログ時計は高さ 6 行分、右側に 2 段年月日。`Clock_MapsToShowClockAndFormatsPerTheme` / `AnalogClockTests` を直す |
 | 時刻アラームを変える | `ClockAlarmSchedule` → `Format.AlarmCountdown` → `ClockAlarmForm` → `OverlayForm.HitClockRow` / `ClockAlarmRequested` / `ClockAlarmText` / `SetClockAlarm` → `TrayAppContext.ClockAlarm.cs` → `AppSettings.ClockAlarmAt` | `ClockAlarmTests` で翌日・確認・発報時刻・残り時間・HH:MM:SS 書式・テーマ別スタイル・モード別表示・設定保存を確かめる。発報後は設定と行を消し、タイマー完了と同じ通知音を使う |
 | 時刻のホバー表示を変える | `OverlayForm.HitClockRow` → `TrackClockHover` / `StopClockHover` → `PacificStandardTimeText` | 時刻行に 700 ms 乗せると、その時点の太平洋標準時（通年 UTC−8）を表示する。行の外に出るかクリックすると消える。判定は最小表示の展開とは独立する |
 | 横幅の範囲・掴める枠を変える | `OverlayWidth`（範囲・`Drag`・`IsRightEdge`）→ `OverlayForm.GripWidth` / `PressRightEdge` / `EndResize` / `DrawResizeGrip` | `OverlayWidthTests` を直す。幅は文字数で保存する（拡大率・DPI が変わっても同じ見た目の幅に） |
@@ -180,7 +182,7 @@ Program ─▶ TrayAppContext（まとめ役・UI）
 | `MemoTextBoxTests` | 切り取り・貼り付け・削除は入力とまとめない印（`InEditCommand`）が立つ。RichTextBox 自身の元に戻すは使わず `UndoRequested` に回す |
 | `MemoTextBoxMarkdownTests` | 実 RichTextBox で非表示の太字記号をまたぐドラッグ、編集直後の古いマーカー位置の破棄、IME 変換中のマーカーの維持と終了後の書式更新を確かめる |
 | `MemoLayoutTests` | 高さは倍率 1 の値で持ち、拡大率を掛けて出す。画面の下半分なら上、上半分なら下に、オーバーレイと同じ幅で置く。入らなければ広いほうに縮める。ドラッグはオーバーレイから遠い縁。コピー・カットは選択範囲、無ければ全文。ボタンは行の右端から左へ並べる。行の文字がボタンにかかるときだけボタン用の行を足す。全消去の確認は既定で出す。つまみは見えている行の割合で、全部見えていれば出さない |
-| 時刻（`SystemMonitorTests` の `Clock_MapsToShowClockAndFormatsPerTheme`、`DisplayModeTests` の `MainRows_CompactCanIncludeClock`） | `ShowClock` と時刻の行の対応。`ClockLarge`・`ClockInCompact` は既定でオフ。テーマごとの書式（標準 `2026/01/02 03:04:05`、SF `2026-01-02T03:04:05`、サイバーパンク `2026.01.02 // 03:04:05`）がロケールに左右されず 30 文字に収まる。最小表示に時刻を足せる |
+| 時刻（`SystemMonitorTests` の `Clock_MapsToShowClockAndFormatsPerTheme`、`DisplayModeTests` の `MainRows_CompactCanIncludeClock`、`AnalogClockTests`） | `ShowClock` と時刻の行の対応。`ClockLarge`・`ClockAnalog`・`ClockInCompact` は既定でオフ。`ClockAnalog` と `ClockLarge` は排他（両方 true ならアナログ優先で補正）。テーマごとの書式（標準 `2026/01/02 03:04:05`、SF `2026-01-02T03:04:05`、サイバーパンク `2026.01.02 // 03:04:05`）がロケールに左右されず 30 文字に収まる。最小表示に時刻を足せる。アナログ時計の針角度・正方形外周交点・2 段日付・狭幅での日付非表示・サイバーパンク 12 時マーカーが外枠の黄色斜線と同じ傾き（`-0.60/0.68`） |
 | `OverlayWidthTests` | 幅のキーが無ければ既定（0）、12〜80 に補正。ドラッグは 1 文字単位（四捨五入）で範囲に止まり、文字の幅が測れないときは動かさない。右端の枠は掴める幅の中だけ |
 | `StartupRegistrationTests` | Run キーの値（引用符・引数付き、古い形式）から exe のパスを取り出す。登録するコマンドに `--startup` を付ける |
 

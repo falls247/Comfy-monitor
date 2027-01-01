@@ -1807,3 +1807,85 @@ public class VisualAlertTests
         }
     }
 }
+
+public class AnalogClockTests
+{
+    [Fact]
+    public void Settings_ClockStylePrecedenceAndNormalization()
+    {
+        var def = AppSettings.Parse("{}")!;
+        Assert.Equal(ClockStyle.Normal, def.GetClockStyle());
+        Assert.False(def.ClockLarge);
+        Assert.False(def.ClockAnalog);
+
+        var both = AppSettings.Parse("""{"ClockLarge": true, "ClockAnalog": true}""")!;
+        Assert.Equal(ClockStyle.Analog, both.GetClockStyle());
+        Assert.False(both.ClockLarge);
+        Assert.True(both.ClockAnalog);
+
+        both.SetClockStyle(ClockStyle.Large);
+        Assert.Equal(ClockStyle.Large, both.GetClockStyle());
+        Assert.True(both.ClockLarge);
+        Assert.False(both.ClockAnalog);
+    }
+
+    [Fact]
+    public void HandAngles_AndSquareRimPoints()
+    {
+        var (h0, m0, s0) = AnalogClock.HandAngles(new DateTime(2027, 1, 2, 12, 0, 0));
+        Assert.Equal(0, h0, 4);
+        Assert.Equal(0, m0, 4);
+        Assert.Equal(0, s0, 4);
+
+        var (h, m, s) = AnalogClock.HandAngles(new DateTime(2027, 1, 2, 3, 15, 30));
+        Assert.Equal(97.75, h, 4);
+        Assert.Equal(93.0, m, 4);
+        Assert.Equal(180.0, s, 4);
+
+        foreach (double deg in new[] { 0.0, 30.0, 45.0, 90.0, 150.0, 225.0, 300.0 })
+        {
+            var pt = AnalogClock.SquareRimPoint(deg, 50f);
+            Assert.Equal(50f, Math.Max(Math.Abs(pt.X), Math.Abs(pt.Y)), 3);
+        }
+    }
+
+    [Fact]
+    public void DateParts_UsesThemeSeparatorInvariant()
+    {
+        var t = new DateTime(2027, 1, 2, 10, 9, 35);
+        Assert.Equal(("2027", "01/02"), AnalogClock.DateParts(OverlayTheme.Classic, t));
+        Assert.Equal(("2027", "01-02"), AnalogClock.DateParts(OverlayTheme.SciFi, t));
+        Assert.Equal(("2027", "01.02"), AnalogClock.DateParts(OverlayTheme.Cyberpunk, t));
+    }
+
+    [Fact]
+    public void Layout_PlacesSquareDialAndHidesDateWhenNarrow()
+    {
+        var (dial, date) = AnalogClock.Layout(new System.Drawing.RectangleF(6, 6, 226, 118), gap: 2);
+        Assert.Equal(118f, dial.Width, 3);
+        Assert.Equal(118f, dial.Height, 3);
+        Assert.Equal(6f, dial.Left, 3);
+        Assert.False(date.IsEmpty);
+        Assert.Equal(100f, date.Width, 3);
+
+        var (narrowDial, narrowDate) = AnalogClock.Layout(new System.Drawing.RectangleF(6, 6, 120, 118), gap: 2);
+        Assert.Equal(118f, narrowDial.Width, 3);
+        Assert.True(narrowDate.IsEmpty);
+    }
+
+    [Fact]
+    public void CyberTwelveMarkers_MatchOuterFrameHazardSlope()
+    {
+        const float expectedSlope = -0.60f / 0.68f;
+        var bars = AnalogClock.CyberTwelveMarkers(cx: 60f, topY: 10f, markerHeight: 7.5f, barWidth: 5.0f, barGap: 4.0f);
+        Assert.Equal(2, bars.Length);
+        foreach (var poly in bars)
+        {
+            Assert.Equal(4, poly.Length);
+            float leftSlope = (poly[3].X - poly[0].X) / (poly[3].Y - poly[0].Y);
+            float rightSlope = (poly[2].X - poly[1].X) / (poly[2].Y - poly[1].Y);
+            Assert.Equal(expectedSlope, leftSlope, 4);
+            Assert.Equal(expectedSlope, rightSlope, 4);
+        }
+    }
+}

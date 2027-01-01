@@ -29,6 +29,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
     private readonly DesktopVisibility _desktopVisibility = new();
     private readonly ToolStripMenuItem _memoItem;
     private readonly ToolStripMenuItem _clockLargeItem;
+    private readonly ToolStripMenuItem _clockAnalogItem;
     private readonly ToolStripMenuItem _memoConfirmItem;
     private readonly ToolStripMenuItem _overlayItem;
     private readonly ToolStripMenuItem _startupItem;
@@ -77,18 +78,29 @@ internal sealed partial class TrayAppContext : ApplicationContext
             rowsMenu.DropDownItems.Add(item);
         }
 
-        // 時刻の行のすぐ下に、大きく出すかの切り替えを置く
+        // 時刻の行のすぐ下に、表示形式（2 倍の文字 / アナログ時計）の切り替えを置く
         var clockLargeItem = new ToolStripMenuItem("　時刻を大きく表示（2 倍の文字）", null, (_, _) => ToggleClockLarge())
         {
             ToolTipText = "時分秒を 2 倍の大きさの文字で出す（日付は右に小さく出す）",
         };
-        rowsMenu.DropDownItems.Insert(rowsMenu.DropDownItems.IndexOf(_rowItems[OverlayRows.Clock]) + 1, clockLargeItem);
+        var clockAnalogItem = new ToolStripMenuItem("　アナログ時計で表示（6 行）", null, (_, _) => ToggleClockAnalog())
+        {
+            ToolTipText = "四角いアナログ時計と右側の 2 段年月日で出す（高さ 6 行分）",
+        };
+        int clockIndex = rowsMenu.DropDownItems.IndexOf(_rowItems[OverlayRows.Clock]);
+        rowsMenu.DropDownItems.Insert(clockIndex + 1, clockLargeItem);
+        rowsMenu.DropDownItems.Insert(clockIndex + 2, clockAnalogItem);
         rowsMenu.DropDownOpening += (_, _) =>
         {
-            clockLargeItem.Checked = _settings.ClockLarge;
-            clockLargeItem.Enabled = _settings.ShowClock || _settings.ClockInCompact;
+            bool enabled = _settings.ShowClock || _settings.ClockInCompact;
+            var style = _settings.GetClockStyle();
+            clockLargeItem.Checked = style == ClockStyle.Large;
+            clockLargeItem.Enabled = enabled;
+            clockAnalogItem.Checked = style == ClockStyle.Analog;
+            clockAnalogItem.Enabled = enabled;
         };
         _clockLargeItem = clockLargeItem;
+        _clockAnalogItem = clockAnalogItem;
 
         UpdateRowItems();
         rowsMenu.DropDownOpening += (_, _) => RebuildIoItems(rowsMenu);
@@ -106,7 +118,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _timerSoundTick.Tick += (_, _) => RepeatTimerSound();
         _showTimerItem = new ToolStripMenuItem("タイマーを表示", null, (_, _) => ToggleTimer());
         _timerLargeItem = new ToolStripMenuItem("　タイマーを大きく表示（2 倍の文字）", null, (_, _) => ToggleTimerLarge());
-        rowsMenu.DropDownItems.Insert(rowsMenu.DropDownItems.IndexOf(clockLargeItem) + 1, _showTimerItem);
+        rowsMenu.DropDownItems.Insert(rowsMenu.DropDownItems.IndexOf(clockAnalogItem) + 1, _showTimerItem);
         rowsMenu.DropDownItems.Insert(rowsMenu.DropDownItems.IndexOf(_showTimerItem) + 1, _timerLargeItem);
         rowsMenu.DropDownOpening += (_, _) => UpdateTimerItems();
         var quickMenu = new ToolStripMenuItem("簡易タイマー");
@@ -641,12 +653,17 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _overlay.SetSlideInterval(sec);
     }
 
-    private void ToggleClockLarge()
+    private void ToggleClockLarge() => SetClockStyle(_settings.GetClockStyle() == ClockStyle.Large ? ClockStyle.Normal : ClockStyle.Large);
+
+    private void ToggleClockAnalog() => SetClockStyle(_settings.GetClockStyle() == ClockStyle.Analog ? ClockStyle.Normal : ClockStyle.Analog);
+
+    private void SetClockStyle(ClockStyle style)
     {
-        _settings.ClockLarge = !_settings.ClockLarge;
+        _settings.SetClockStyle(style);
         _settings.Save();
-        _clockLargeItem.Checked = _settings.ClockLarge;
-        _overlay.SetClockLarge(_settings.ClockLarge);
+        _clockLargeItem.Checked = style == ClockStyle.Large;
+        _clockAnalogItem.Checked = style == ClockStyle.Analog;
+        _overlay.SetClockStyle(style);
     }
 
     private void ToggleClockInCompact()
@@ -892,7 +909,7 @@ internal sealed partial class TrayAppContext : ApplicationContext
         _overlay.SetPollInterval(_settings.PollIntervalMs);
         _overlay.SetSlideInterval(_settings.PreviewIntervalSec);
         _overlay.SetSlideStopAtLast(_settings.PreviewStopAtLast);
-        _overlay.SetClockLarge(_settings.ClockLarge);
+        _overlay.SetClockStyle(_settings.GetClockStyle());
         _overlay.SetClockInCompact(_settings.ClockInCompact);
         _overlay.SetOpacity(_settings.OverlayOpacity);
         _overlay.SetDisplayMode(_settings.GetMode(), commitScale: false);
