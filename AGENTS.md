@@ -22,6 +22,7 @@ dotnet publish src/ComfyMonitor -c Release -p:PublishSingleFile=true -o publish 
 - 開発中は、動作確認やビルドのために起動中の `ComfyMonitor` を終了してよい。
 - **二重起動は Mutex で防いでいる。** すでに常駐していると、新しく起動しても何も表示せずに終わる。publish でも、`publish\ComfyMonitor.exe` が実行中だと上書きに失敗する（`UnauthorizedAccessException`）。
 - 作業完了時は開発ビルド版を起動し、ユーザーに画面と動作の確認を促す。起動中の別プロセスがある場合は上記の扱いに従い、起動できたことを完了報告に記す。
+- エージェントのコマンド実行環境から GUI アプリ（WinExe）を起動するとき、`Start-Process` 単体だと PowerShell が即終了してプロセスごと回収され、オーバーレイ表示前に終了する。`Start-Process -FilePath "<exe>" -WorkingDirectory "<dir>" -Wait` を使い、常駐実行（`IsDaemon: true` 等）でプロセスを維持してから別コマンドで `monitor.log` の `overlay: 起動で表示` と生存を確認する。
 
 ## 全体像
 

@@ -46,13 +46,15 @@ internal sealed partial class OverlayForm : Form
     /// GradientBar が true の行は、BarColor を使わず、表示中の長さに応じて青→赤のグラデーション色で塗る。
     /// </summary>
     /// Big の行は Text を大きな文字（_bigFont）で左に、SubText を通常の文字で右に描く。高さは数字の実寸に合わせる（_bigRowHeight）。
+    /// Analog の行は四角いアナログ時計と右側の 2 段年月日を描く。高さは通常行の AnalogClock.RowSpan 行分。
     private readonly record struct Row(string Text, Color TextColor, string? BarKey, Color BarColor, bool GradientBar = false,
-        OverlayRows Kind = OverlayRows.None, bool Big = false, string? SubText = null, Color? SubColor = null);
+        OverlayRows Kind = OverlayRows.None, bool Big = false, string? SubText = null, Color? SubColor = null,
+        bool Analog = false, DateTime ClockTime = default);
 
     // 時刻の行。Windows の時刻を、秒が変わった直後に描き直す（ポーリングの間隔とは別に回す）
     private readonly System.Windows.Forms.Timer _clockTimer = new();
-    private bool _clockLarge;     // 時分秒を大きな文字で出す
-    private bool _clockInCompact; // 最小表示にも時刻の行を出す
+    private ClockStyle _clockStyle; // 通常・2 倍の文字・アナログ時計
+    private bool _clockInCompact;   // 最小表示にも時刻の行を出す
     private DateTime? _clockAlarmAt; // 設定中の時刻アラーム（設定中はタイマー行の下にカウントダウンを出す）
     private Font _bigFont;
     private int _bigRowHeight;
@@ -190,7 +192,7 @@ internal sealed partial class OverlayForm : Form
         _bigFont = MakeFont(_scale, BigFontRatio);
         UpdateBigRowHeight();
         _widthChars = OverlayWidth.Effective(settings.OverlayWidthChars);
-        _clockLarge = settings.ClockLarge;
+        _clockStyle = settings.GetClockStyle();
         _clockInCompact = settings.ClockInCompact;
         _clockAlarmAt = settings.ClockAlarmAt;
         _clockTimer.Tick += (_, _) => TickClock();
@@ -538,7 +540,12 @@ internal sealed partial class OverlayForm : Form
 
     private Row ClockRow(DateTime t)
     {
-        if (!_clockLarge)
+        if (_clockStyle == ClockStyle.Analog)
+        {
+            return new Row("", ClockColor(_theme), null, default, Kind: OverlayRows.Clock, Analog: true, ClockTime: t);
+        }
+
+        if (_clockStyle == ClockStyle.Normal)
         {
             // 通常の行では、SubText（日付）の部分だけを SubColor で塗る
             return new Row(ClockText(_theme, t), ClockColor(_theme), null, default, Kind: OverlayRows.Clock,
@@ -606,13 +613,13 @@ internal sealed partial class OverlayForm : Form
         }
     }
 
-    /// <summary>時刻を大きな文字で出すか。行の高さが変わるので、窓の大きさを直す。</summary>
-    public void SetClockLarge(bool large)
+    /// <summary>時刻の表示形式（通常・2 倍の文字・アナログ）。行の高さが変わるので、窓の大きさを直す。</summary>
+    public void SetClockStyle(ClockStyle style)
     {
-        if (_clockLarge == large) return;
+        if (_clockStyle == style) return;
         ResizeAnchored(() =>
         {
-            _clockLarge = large;
+            _clockStyle = style;
             RebuildClockRow();
         });
     }
@@ -867,7 +874,9 @@ internal sealed partial class OverlayForm : Form
     /// <summary>i 番目の行の上端（行の領域の先頭からの距離）。</summary>
     private int RowTop(Row[] rows, int i) => rows.Take(i).Sum(HeightOf);
 
-    private int HeightOf(Row row) => row.Big ? _bigRowHeight : RowHeight;
+    private int HeightOf(Row row) => row.Analog ? RowHeight * AnalogClock.RowSpan
+        : row.Big ? _bigRowHeight
+        : RowHeight;
 
     /// <summary>
     /// 大きな文字の行の高さ。フォントの行の高さではなく、数字と「:」の字形の実寸に余白（上下に Gap ずつ＋行の間の Gap）を
@@ -1186,8 +1195,15 @@ internal sealed partial class OverlayForm : Form
         for (int i = 0; i < rows.Length; i++)
         {
             var row = rows[i];
-            var rect = new RectangleF(pad + gap * 2, y, barW - gap * 2, HeightOf(row) - gap);
-            y += HeightOf(row);
+            int rowTop = y;
+            int h = HeightOf(row);
+            var rect = new RectangleF(pad + gap * 2, rowTop, barW - gap * 2, h - gap);
+            y += h;
+            if (row.Analog)
+            {
+                DrawAnalogClockRow(g, row, new RectangleF(pad, rowTop, barW, h - gap), alpha);
+                continue;
+            }
             if (row.Kind == OverlayRows.Timer)
             {
                 DrawTimerRow(g, row, new Rectangle(pad, (int)rect.Top, barW, (int)rect.Height));
@@ -1466,9 +1482,9 @@ internal sealed partial class OverlayForm : Form
         }
 
         var row = _memoAbove ? rows[0] : rows[^1];
-        if (row.Big || row.Kind == OverlayRows.Timer)
+        if (row.Big || row.Analog || row.Kind == OverlayRows.Timer)
         {
-            _memoOwnRow = true; // 大きな文字の行・タイマーの行にはボタンを重ねない
+            _memoOwnRow = true; // 大きな文字の行・アナログ時計・タイマーの行にはボタンを重ねない
             return;
         }
 

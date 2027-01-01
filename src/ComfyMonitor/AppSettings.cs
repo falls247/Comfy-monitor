@@ -56,6 +56,7 @@ internal sealed class AppSettings
     public int OverlayWidthChars { get; set; } = 0;
     public bool ShowClock { get; set; } = true; // Windows の時刻（年月日時分秒）。書式はテーマに合わせる
     public bool ClockLarge { get; set; } = false; // 時分秒を 2 倍の大きさの文字で出す（日付は右に小さく）
+    public bool ClockAnalog { get; set; } = false; // 四角いアナログ時計（高さ 6 行分、右側に年月日 2 段）
     public bool ClockInCompact { get; set; } = false; // 最小表示（CPU・MEM）にも時刻の行を出す
     public DateTime? ClockAlarmAt { get; set; } // 設定した単発アラームの日時。発報後に消す
     public bool ShowQueue { get; set; } = true;
@@ -137,6 +138,10 @@ internal sealed class AppSettings
         SoundCoolDownRemind = SoundCoolDownRemind?.Trim() ?? "";
         MemoHeight = Math.Clamp(MemoHeight, MemoForm.MinHeight, 4000);
         OverlayWidthChars = OverlayWidth.Normalize(OverlayWidthChars);
+        if (ClockAnalog)
+        {
+            ClockLarge = false;
+        }
     }
 
     /// <summary>
@@ -157,6 +162,16 @@ internal sealed class AppSettings
     /// <summary>Show* をまとめたもの。プロパティにしないのは、CopyFrom と変更ログ（DescribeChanges）に二重に出さないため。</summary>
     // プロパティにしないのは、GetVisibleRows と同じく CopyFrom と変更ログに二重に出さないため
     public DisplayMode GetMode() => OverlayMode.Parse(DisplayMode);
+
+    public ClockStyle GetClockStyle() => ClockAnalog ? ClockStyle.Analog
+        : ClockLarge ? ClockStyle.Large
+        : ClockStyle.Normal;
+
+    public void SetClockStyle(ClockStyle style)
+    {
+        ClockAnalog = style == ClockStyle.Analog;
+        ClockLarge = style == ClockStyle.Large;
+    }
 
     public void SetMode(DisplayMode mode) => DisplayMode = mode.ToString();
 
